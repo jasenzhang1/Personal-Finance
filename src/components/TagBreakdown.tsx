@@ -247,8 +247,8 @@ function TagDetail({
               <thead>
                 <tr className="border-b border-line text-left text-xs text-ink-3">
                   <th className="py-1.5 pr-3 font-medium">Date</th>
-                  <th className="py-1.5 pr-3 font-medium">{isExp ? "Where" : "From"}</th>
                   <th className="py-1.5 pr-3 font-medium">{isExp ? "Item" : "What for"}</th>
+                  <th className="py-1.5 pr-3 font-medium">{isExp ? "Where" : "From"}</th>
                   <th className="py-1.5 pr-3 text-right font-medium">Amount</th>
                   <th className="py-1.5 text-right font-medium">Running</th>
                 </tr>
@@ -263,8 +263,10 @@ function TagDetail({
                       className={clsx("border-b border-line last:border-b-0", place === key && "bg-hover", it.id === biggest.id && "font-semibold")}
                     >
                       <td className="tabular py-1.5 pr-3 whitespace-nowrap text-ink-2">{fmtDate(it.date)}</td>
-                      <td className="max-w-44 truncate py-1.5 pr-3">{it.merchant}</td>
-                      <td className="max-w-52 truncate py-1.5 pr-3 text-ink-2">{it.item ?? <span className="text-ink-3">—</span>}</td>
+                      <td className="max-w-52 truncate py-1.5 pr-3" title={it.item ?? undefined}>
+                        {it.item ?? <span className="text-ink-3">{it.merchant}</span>}
+                      </td>
+                      <td className="max-w-44 truncate py-1.5 pr-3 text-ink-2">{it.merchant}</td>
                       <td className={clsx("tabular py-1.5 pr-3 text-right whitespace-nowrap", it.amount < 0 && "text-pos")}>{money(it.amount)}</td>
                       <td className="tabular py-1.5 text-right whitespace-nowrap text-ink-3">{money(running)}</td>
                     </tr>

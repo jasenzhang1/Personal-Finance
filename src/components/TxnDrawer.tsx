@@ -121,12 +121,12 @@ export function TxnDrawer({ txn, categories, people, claims, allClaims, onClose 
           </div>
 
           <div>
-            <div className="mb-2 text-xs font-semibold tracking-wide text-ink-2 uppercase">Notes</div>
+            <div className="mb-2 text-xs font-semibold tracking-wide text-ink-2 uppercase">Item · what it was for</div>
             <textarea
               defaultValue={txn.notes ?? ""}
               onBlur={(e) => e.target.value !== (txn.notes ?? "") && run(() => setNotes(txn.id, e.target.value))}
               rows={2}
-              placeholder="Add a note…"
+              placeholder="What you bought, who you were with, which meal…"
               className={input}
             />
           </div>

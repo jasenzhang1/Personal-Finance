@@ -291,8 +291,8 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
           <button className="flex items-center gap-1 text-left hover:text-ink" onClick={() => toggleSort("date")}>
             Date <SortIcon k="date" />
           </button>
-          <span>{view === "revenue" ? "From" : "Where"}</span>
           <span>{view === "revenue" ? "What for" : "Item"}</span>
+          <span>{view === "revenue" ? "From" : "Where"}</span>
           <span>Tag</span>
           <span>Account</span>
           <button className="flex items-center justify-end gap-1 hover:text-ink" onClick={() => toggleSort("amount")}>
@@ -347,16 +347,20 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
                     <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted text-sm">{t.icon ?? "❔"}</span>
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
-                        <span className="truncate text-sm font-medium">{t.merchant ?? t.name}</span>
+                        {/* What it was for (your note) leads; with no note yet, the place stands in, dimmed. */}
+                        <span className={clsx("truncate text-sm", t.notes ? "font-medium" : "text-ink-3")} title={t.notes ?? undefined}>
+                          {t.notes || (t.merchant ?? t.name)}
+                        </span>
                         {t.pending ? <Badge>Pending</Badge> : null}
                       </div>
                       <div className="truncate text-xs text-ink-3 md:hidden">
-                        {date} · {t.category ?? "Uncategorized"}
+                        {date} · {t.notes ? `${t.merchant ?? t.name} · ` : ""}
+                        {t.category ?? "Uncategorized"}
                       </div>
                     </div>
                   </div>
-                  <div className="hidden min-w-0 truncate text-sm text-ink-2 md:block" title={t.notes ?? t.name}>
-                    {t.notes ? t.notes : t.name !== t.merchant ? <span className="text-ink-3">{t.name}</span> : <span className="text-ink-3">—</span>}
+                  <div className="hidden min-w-0 truncate text-sm text-ink-2 md:block" title={t.name}>
+                    {t.merchant ?? t.name}
                   </div>
                   <div className="hidden min-w-0 md:block" onClick={(e) => e.stopPropagation()}>
                     <TagSelect txn={t} categories={categories} onChange={(id) => start(() => void setCategory(t.id, id))} />
