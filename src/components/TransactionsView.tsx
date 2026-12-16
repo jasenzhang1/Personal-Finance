@@ -3,7 +3,7 @@
 import clsx from "clsx";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
-import { ArrowDown, ArrowUp, Search, Users, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronRight, CornerDownRight, Search, Users, X } from "lucide-react";
 import type { Category, Claim, Txn, TxnFilter, TxnView } from "@/lib/queries";
 import { fmtDate, money, monthLabel, shiftMonth, today, ym } from "@/lib/format";
 import { setCategory } from "@/app/actions";
@@ -24,15 +24,20 @@ type Props = {
 const VIEWS: { key: TxnView; label: string }[] = [
   { key: "expenses", label: "Expenses" },
   { key: "revenue", label: "Revenue" },
-  { key: "other", label: "Transfers, paybacks & investing" },
+  { key: "other", label: "Transfers & investing" },
   { key: "all", label: "Everything" },
   { key: "hidden", label: "Hidden" },
 ];
 
 const CHIPS = [
   { key: "shared", label: "Split with friends" },
+  { key: "unlinked", label: "Paybacks to link" },
   { key: "uncategorized", label: "Needs a tag" },
 ] as const;
+
+/** A payment linked to a purchase, shown folded under that purchase. */
+type Child = { txn_id: number; date: string; name: string; amount: number; person: string };
+const GRID = "md:grid-cols-[6.5rem_minmax(0,1.6fr)_minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_8.5rem]";
 
 type SortKey = "date" | "amount";
 
@@ -69,37 +74,79 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
     return m;
   }, [claims]);
   const paidBackBy = useMemo(() => {
-    const m = new Map<number, string[]>();
-    claims.forEach((c) => c.payments.forEach((p) => m.set(p.txn_id, [...new Set([...(m.get(p.txn_id) ?? []), c.person])])));
+    const m = new Map<number, { person: string; expense: string; date: string }[]>();
+    claims.forEach((c) =>
+      c.payments.forEach((p) => m.set(p.txn_id, [...(m.get(p.txn_id) ?? []), { person: c.person, expense: c.expense_name, date: c.expense_date }])),
+    );
     return m;
   }, [claims]);
 
-  // In the Expenses table money spent shows as a positive amount (a refund is negative),
+  // Paybacks linked to a purchase in this table fold under it (click the arrow to see them).
+  const { childrenOf, folded } = useMemo(() => {
+    const inTable = new Set(txns.map((t) => t.id));
+    const childrenOf = new Map<number, Child[]>();
+    const outside = new Set<number>();
+    for (const c of claims) {
+      for (const p of c.payments) {
+        if (inTable.has(c.expense_txn_id)) {
+          childrenOf.set(c.expense_txn_id, [...(childrenOf.get(c.expense_txn_id) ?? []), { ...p, person: c.person }]);
+        } else outside.add(p.txn_id);
+      }
+    }
+    // A payment folds away only if all of it went to purchases shown here.
+    const folded = new Set(txns.filter((t) => t.matched_in > 0 && t.amount - t.matched_in < 0.005 && paidBackBy.has(t.id) && !outside.has(t.id)).map((t) => t.id));
+    childrenOf.forEach((list) => list.sort((x, y) => x.date.localeCompare(y.date)));
+    return { childrenOf, folded };
+  }, [txns, claims, paidBackBy]);
+  const [expanded, setExpanded] = useState<Set<number>>(new Set());
+  const toggle = (id: number) =>
+    setExpanded((s) => {
+      const n = new Set(s);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+
+  // In the Expenses table money spent shows as a positive amount (a refund or payback is negative),
   // like a spending log. Revenue is positive. The other tables keep +/- signs.
   const shown = (t: Txn) => (view === "expenses" ? -t.amount : t.amount);
+  const back = (id: number) => (childrenOf.get(id) ?? []).reduce((s, c) => s + c.amount, 0);
 
   const rows = useMemo(() => {
-    const r = [...txns];
-    if (sort.key === "amount") r.sort((a, b) => (shown(a) - shown(b)) * sort.dir || (a.date < b.date ? 1 : -1));
+    const r = txns.filter((t) => !folded.has(t.id));
+    const key = (t: Txn) => shown(t) - (view === "expenses" ? back(t.id) : -back(t.id));
+    if (sort.key === "amount") r.sort((a, b) => (key(a) - key(b)) * sort.dir || (a.date < b.date ? 1 : -1));
     else if (sort.dir === 1) r.reverse();
     return r;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [txns, sort, view]);
+  }, [txns, sort, view, folded, childrenOf]);
 
   const totals = useMemo(() => {
-    let total = 0;
+    let spent = 0;
     let owed = 0;
+    let paidBack = 0;
+    let unlinked = 0;
+    let unlinkedCount = 0;
+    let total = 0;
     let inflow = 0;
     let outflow = 0;
     for (const t of txns) {
       total += shown(t);
-      owed += t.owed;
+      if (t.kind === "expense") {
+        spent += -t.amount;
+        owed += t.owed;
+        paidBack += back(t.id);
+      }
+      if (t.kind === "reimbursement" && t.amount - t.matched_in > 0.005) {
+        unlinked += t.amount - t.matched_in;
+        unlinkedCount++;
+      }
       if (t.amount > 0) inflow += t.amount;
       else outflow += -t.amount;
     }
-    return { total, owed, inflow, outflow };
+    return { spent, owed, paidBack, unlinked, unlinkedCount, total, inflow, outflow };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [txns, view]);
+  }, [txns, view, childrenOf]);
 
   const months = Array.from({ length: 13 }, (_, i) => shiftMonth(ym(today()), -i));
   const open = txns.find((t) => t.id === openId);
@@ -193,13 +240,27 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
           {view === "expenses" && (
             <>
               <span>
-                Total spent <b className="tabular font-semibold text-ink">{money(totals.total)}</b>
+                Spent <b className="tabular font-semibold text-ink">{money(totals.spent)}</b>
               </span>
+              {totals.paidBack > 0.004 && (
+                <span>
+                  Paid back <b className="tabular font-semibold text-pos">{money(-totals.paidBack)}</b>
+                </span>
+              )}
+              {totals.owed - totals.paidBack > 0.004 && (
+                <span>
+                  Still owed <b className="tabular font-semibold text-ink">{money(totals.owed - totals.paidBack)}</b>
+                </span>
+              )}
               {totals.owed > 0.004 && (
                 <span>
-                  Your share <b className="tabular font-semibold text-ink">{money(totals.total - totals.owed)}</b>{" "}
-                  <span className="text-ink-3">({money(totals.owed)} owed back by friends)</span>
+                  Your share <b className="tabular font-semibold text-ink">{money(totals.spent - totals.owed)}</b>
                 </span>
+              )}
+              {totals.unlinkedCount > 0 && filter.type !== "unlinked" && (
+                <button className="text-ink-2 underline decoration-dotted underline-offset-2 hover:text-ink" onClick={() => router.replace(params({ type: "unlinked" }))}>
+                  {money(totals.unlinked)} in {totals.unlinkedCount} payback{totals.unlinkedCount === 1 ? "" : "s"} not linked to a purchase yet
+                </button>
               )}
             </>
           )}
@@ -250,57 +311,124 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
             const status = cs ? rollup(cs.map((c) => c.status)) : null;
             const owedLeft = cs?.reduce((s, c) => s + c.remaining, 0) ?? 0;
             const from = paidBackBy.get(t.id);
+            const kids = childrenOf.get(t.id);
+            const isOpen = expanded.has(t.id);
             const amt = shown(t);
+            const got = back(t.id);
+            const net = view === "expenses" ? amt - got : amt + got;
+            const date = fmtDate(t.date, { month: "short", day: "numeric", year: showYear(t.date) ? "numeric" : undefined });
             return (
-              <li
-                key={t.id}
-                className={clsx(
-                  "grid cursor-pointer grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 border-b border-line px-5 py-2.5 last:border-b-0 hover:bg-hover md:grid-cols-[6.5rem_minmax(0,1.6fr)_minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_8.5rem]",
-                  openId === t.id && "bg-hover",
-                )}
-                onClick={() => setOpenId(t.id)}
-              >
-                <div className="tabular hidden text-sm text-ink-2 md:block">
-                  {fmtDate(t.date, { month: "short", day: "numeric", year: showYear(t.date) ? "numeric" : undefined })}
-                </div>
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted text-sm">{t.icon ?? "❔"}</span>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate text-sm font-medium">{t.merchant ?? t.name}</span>
-                      {t.pending ? <Badge>Pending</Badge> : null}
-                    </div>
-                    <div className="truncate text-xs text-ink-3 md:hidden">
-                      {fmtDate(t.date, { month: "short", day: "numeric", year: showYear(t.date) ? "numeric" : undefined })} · {t.category ?? "Uncategorized"}
+              <li key={t.id} className="border-b border-line last:border-b-0">
+                <div
+                  className={clsx(
+                    "grid cursor-pointer grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 px-5 py-2.5 hover:bg-hover",
+                    GRID,
+                    openId === t.id && "bg-hover",
+                  )}
+                  onClick={() => setOpenId(t.id)}
+                >
+                  <div className="tabular hidden items-center gap-1 text-sm text-ink-2 md:flex">
+                    {kids ? (
+                      <button
+                        className="-ml-2 rounded p-0.5 text-ink-3 hover:bg-muted hover:text-ink"
+                        aria-expanded={isOpen}
+                        aria-label={isOpen ? "Hide paybacks" : "Show paybacks"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggle(t.id);
+                        }}
+                      >
+                        <ChevronRight size={14} className={clsx("transition-transform", isOpen && "rotate-90")} />
+                      </button>
+                    ) : null}
+                    {date}
+                  </div>
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted text-sm">{t.icon ?? "❔"}</span>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-sm font-medium">{t.merchant ?? t.name}</span>
+                        {t.pending ? <Badge>Pending</Badge> : null}
+                      </div>
+                      <div className="truncate text-xs text-ink-3 md:hidden">
+                        {date} · {t.category ?? "Uncategorized"}
+                      </div>
                     </div>
                   </div>
+                  <div className="hidden min-w-0 truncate text-sm text-ink-2 md:block" title={t.notes ?? t.name}>
+                    {t.notes ? t.notes : t.name !== t.merchant ? <span className="text-ink-3">{t.name}</span> : <span className="text-ink-3">—</span>}
+                  </div>
+                  <div className="hidden min-w-0 md:block" onClick={(e) => e.stopPropagation()}>
+                    <TagSelect txn={t} categories={categories} onChange={(id) => start(() => void setCategory(t.id, id))} />
+                  </div>
+                  <div className="hidden truncate text-xs text-ink-2 md:block">
+                    {t.institution} · {t.account_name}
+                  </div>
+                  <div className="flex flex-col items-end gap-1">
+                    {kids && !isOpen ? (
+                      <>
+                        <span className={clsx("tabular text-sm font-medium whitespace-nowrap", view === "expenses" && net < 0 && "text-pos")}>
+                          {view === "expenses" ? money(net) : <Amount value={net} />}
+                        </span>
+                        <button
+                          className="tabular text-[11px] whitespace-nowrap text-ink-3 hover:text-ink"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggle(t.id);
+                          }}
+                        >
+                          {money(Math.abs(amt))} − {money(got)} back
+                        </button>
+                      </>
+                    ) : view === "expenses" ? (
+                      <span className={clsx("tabular text-sm font-medium whitespace-nowrap", amt < 0 && "text-pos")}>{money(amt)}</span>
+                    ) : view === "revenue" ? (
+                      <span className={clsx("tabular text-sm font-medium whitespace-nowrap", amt > 0 && "text-pos")}>{money(amt)}</span>
+                    ) : (
+                      <Amount value={t.amount} className="text-sm font-medium" />
+                    )}
+                    {status && status !== "resolved" && (
+                      <ClaimBadge status={status} label={status === "forgiven" ? "Forgiven" : `${money(owedLeft)} owed`} />
+                    )}
+                    {status === "resolved" && !kids && <ClaimBadge status={status} label="Paid back" />}
+                    {from && (
+                      <Badge tone="good">
+                        <Users size={11} /> Pays back {from.map((x) => x.expense).filter((v, i, a) => a.indexOf(v) === i).join(", ")}
+                      </Badge>
+                    )}
+                    {t.kind === "reimbursement" && t.amount - t.matched_in > 0.005 && (
+                      <Badge tone="warn">{t.matched_in > 0 ? `${money(t.amount - t.matched_in)} not linked` : "Link to a purchase"}</Badge>
+                    )}
+                  </div>
                 </div>
-                <div className="hidden min-w-0 truncate text-sm text-ink-2 md:block" title={t.notes ?? t.name}>
-                  {t.notes ? t.notes : t.name !== t.merchant ? <span className="text-ink-3">{t.name}</span> : <span className="text-ink-3">—</span>}
-                </div>
-                <div className="hidden min-w-0 md:block" onClick={(e) => e.stopPropagation()}>
-                  <TagSelect txn={t} categories={categories} onChange={(id) => start(() => void setCategory(t.id, id))} />
-                </div>
-                <div className="hidden truncate text-xs text-ink-2 md:block">
-                  {t.institution} · {t.account_name}
-                </div>
-                <div className="flex flex-col items-end gap-1">
-                  {view === "expenses" ? (
-                    <span className={clsx("tabular text-sm font-medium whitespace-nowrap", amt < 0 && "text-pos")}>{money(amt)}</span>
-                  ) : view === "revenue" ? (
-                    <span className={clsx("tabular text-sm font-medium whitespace-nowrap", amt > 0 && "text-pos")}>{money(amt)}</span>
-                  ) : (
-                    <Amount value={t.amount} className="text-sm font-medium" />
-                  )}
-                  {status && (
-                    <ClaimBadge status={status} label={status === "resolved" ? "Paid back" : status === "forgiven" ? "Forgiven" : `${money(owedLeft)} owed`} />
-                  )}
-                  {from && (
-                    <Badge tone="good">
-                      <Users size={11} /> Payback · {from.join(", ")}
-                    </Badge>
-                  )}
-                </div>
+                {kids && isOpen && (
+                  <ul className="border-t border-dashed border-line bg-surface-2/60">
+                    {kids.map((k) => (
+                      <li
+                        key={`${k.txn_id}-${k.person}`}
+                        className={clsx("grid cursor-pointer grid-cols-[1fr_auto] items-center gap-x-4 px-5 py-2 text-sm hover:bg-hover", GRID)}
+                        onClick={() => (txns.some((x) => x.id === k.txn_id) ? setOpenId(k.txn_id) : router.push(`/transactions?view=all&open=${k.txn_id}`))}
+                      >
+                        <div className="tabular hidden pl-5 text-ink-2 md:block">
+                          {fmtDate(k.date, { month: "short", day: "numeric", year: showYear(k.date) ? "numeric" : undefined })}
+                        </div>
+                        <div className="flex min-w-0 items-center gap-2 pl-3">
+                          <CornerDownRight size={14} className="shrink-0 text-ink-3" />
+                          <span className="truncate">Paid back by {k.person}</span>
+                        </div>
+                        <div className="hidden min-w-0 truncate text-ink-3 md:block">{k.name}</div>
+                        <div className="hidden md:block" />
+                        <div className="hidden md:block" />
+                        <span className="tabular text-right font-medium whitespace-nowrap text-pos">{money(view === "expenses" ? -k.amount : k.amount)}</span>
+                      </li>
+                    ))}
+                    <li className={clsx("grid grid-cols-[1fr_auto] items-center gap-x-4 px-5 py-2 text-sm", GRID)}>
+                      <div className="hidden md:block" />
+                      <div className="pl-3 font-medium text-ink-2 md:col-span-4">You paid</div>
+                      <span className="tabular text-right font-semibold whitespace-nowrap">{money(view === "expenses" ? net : -net)}</span>
+                    </li>
+                  </ul>
+                )}
               </li>
             );
           })}

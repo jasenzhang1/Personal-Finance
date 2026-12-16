@@ -7,8 +7,11 @@ import { Eye, EyeOff, Plus, Trash2, X } from "lucide-react";
 import type { Category, Claim, Txn } from "@/lib/queries";
 import { fmtDate, money } from "@/lib/format";
 import { splitEvenly } from "@/lib/reimbursement-logic";
+import type { PurchaseCandidate } from "@/lib/paybacks";
 import {
   deleteClaim,
+  findPurchases,
+  linkPaymentToPurchase,
   matchPayment,
   setCategory,
   setClaimStatus,
@@ -52,6 +55,9 @@ export function TxnDrawer({ txn, categories, people, claims, allClaims, onClose 
 
   const isExpense = txn.amount < 0 && txn.kind !== "transfer";
   const isIncoming = txn.amount > 0 && txn.kind !== "transfer";
+  // Paychecks and the like don't need the payback finder open; everything else that comes in might be a payback.
+  const likelyPayback = txn.kind === "reimbursement" || txn.kind === "expense" || ["Other Income", "Refunds", "Uncategorized"].includes(txn.category ?? "");
+  const [showPayback, setShowPayback] = useState(false);
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label="Transaction details">
@@ -126,7 +132,14 @@ export function TxnDrawer({ txn, categories, people, claims, allClaims, onClose 
           </div>
 
           {isExpense && <SplitEditor txn={txn} claims={claims} people={people} run={run} pending={pending} />}
-          {isIncoming && <PaybackPanel txn={txn} allClaims={allClaims} run={run} pending={pending} />}
+          {isIncoming &&
+            (likelyPayback || showPayback ? (
+              <PaybackPanel txn={txn} allClaims={allClaims} run={run} pending={pending} />
+            ) : (
+              <button className="self-start text-xs text-ink-2 underline decoration-dotted underline-offset-2 hover:text-ink" onClick={() => setShowPayback(true)}>
+                Is this actually paying back a purchase?
+              </button>
+            ))}
 
           {msg && (
             <div className={clsx("rounded-lg px-3 py-2 text-sm", msg.ok ? "bg-good-bg text-good-ink" : "bg-bad-bg text-bad-ink")}>{msg.text}</div>
@@ -337,7 +350,8 @@ function PaybackPanel({ txn, allClaims, run, pending }: { txn: Txn; allClaims: C
   const matched = allClaims.filter((c) => c.payments.some((p) => p.txn_id === txn.id));
   const left = Math.round((txn.amount - txn.matched_in) * 100) / 100;
   const text = `${txn.name} ${txn.merchant ?? ""} ${txn.notes ?? ""}`.toLowerCase();
-  const candidates = useMemo(
+  // Friends you split something with who haven't paid yet: the most likely match.
+  const owing = useMemo(
     () =>
       allClaims
         .filter((c) => (c.status === "outstanding" || c.status === "partial") && !matched.includes(c))
@@ -347,15 +361,36 @@ function PaybackPanel({ txn, allClaims, run, pending }: { txn: Txn; allClaims: C
           const exact = Math.abs(c.remaining - left) < 0.01;
           return { c, rank: (byName ? 2 : 0) + (exact ? 1 : 0) };
         })
+        .filter((x) => x.rank > 0)
         .sort((a, b) => b.rank - a.rank || b.c.expense_date.localeCompare(a.c.expense_date))
-        .slice(0, 8),
+        .slice(0, 4),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [allClaims, txn.id],
   );
+  const [payer, setPayer] = useState("");
+  const [q, setQ] = useState("");
+  const [found, setFound] = useState<PurchaseCandidate[] | null>(null);
+  useEffect(() => {
+    if (left <= 0.005) return;
+    let live = true;
+    const t = setTimeout(
+      () =>
+        void findPurchases(txn.id, q).then((r) => {
+          if (!live) return;
+          setFound(r.candidates);
+          setPayer((p) => p || r.payer);
+        }),
+      q ? 250 : 0,
+    );
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [txn.id, q, left]);
 
   return (
     <div>
-      <div className="mb-2 text-xs font-semibold tracking-wide text-ink-2 uppercase">Is this someone paying you back?</div>
+      <div className="mb-2 text-xs font-semibold tracking-wide text-ink-2 uppercase">What does this pay back?</div>
       {matched.length > 0 && (
         <ul className="mb-3 flex flex-col gap-2">
           {matched.map((c) => {
@@ -365,11 +400,13 @@ function PaybackPanel({ txn, allClaims, run, pending }: { txn: Txn; allClaims: C
                 <Avatar name={c.person} size={24} />
                 <div className="min-w-0 flex-1">
                   <div className="font-medium">
-                    {money(p.amount)} pays back {c.person}&apos;s share of {c.expense_name}
+                    {money(p.amount)} from {c.person} pays back {c.expense_name}
                   </div>
-                  <div className="text-xs opacity-80">{fmtDate(c.expense_date)}</div>
+                  <div className="text-xs opacity-80">
+                    {fmtDate(c.expense_date)} · {money(-c.expense_amount)}
+                  </div>
                 </div>
-                <button className="rounded-md px-2 py-1 text-xs hover:bg-black/5" onClick={() => run(() => unmatchPayment(c.id, txn.id))}>
+                <button className="rounded-md px-2 py-1 text-xs hover:bg-black/5" disabled={pending} onClick={() => run(() => unmatchPayment(c.id, txn.id))}>
                   Unlink
                 </button>
               </li>
@@ -378,21 +415,22 @@ function PaybackPanel({ txn, allClaims, run, pending }: { txn: Txn; allClaims: C
         </ul>
       )}
       {left > 0.005 ? (
-        candidates.length ? (
-          <>
-            <p className="mb-2 text-xs text-ink-3">
-              {matched.length ? `${money(left)} of this payment is unassigned. ` : ""}Link it to what it pays back; it will then offset that expense instead of counting as income.
-            </p>
-            <ul className="flex flex-col gap-1.5">
-              {candidates.map(({ c, rank }) => (
+        <>
+          <p className="mb-2 text-xs text-ink-3">
+            {matched.length ? `${money(left)} of this isn't linked yet. ` : ""}A friend&apos;s payback, a work reimbursement or a refund lowers what the purchase cost
+            you. Link it and it folds under that purchase in Expenses.
+          </p>
+          {owing.length > 0 && (
+            <ul className="mb-3 flex flex-col gap-1.5">
+              {owing.map(({ c }) => (
                 <li key={c.id} className="flex items-center gap-2.5 rounded-lg border border-line p-2.5 text-sm">
                   <Avatar name={c.person} size={24} />
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-medium">
-                      {c.person} · {c.expense_name}
+                      {c.person} owes you for {c.expense_name}
                     </div>
                     <div className="text-xs text-ink-3">
-                      {fmtDate(c.expense_date)} · {money(c.remaining)} left {rank >= 2 && <Badge tone="info">Likely match</Badge>}
+                      {fmtDate(c.expense_date)} · {money(c.remaining)} left <Badge tone="info">Likely match</Badge>
                     </div>
                   </div>
                   <button className={btn.secondary} disabled={pending} onClick={() => run(() => matchPayment(c.id, txn.id))}>
@@ -401,12 +439,49 @@ function PaybackPanel({ txn, allClaims, run, pending }: { txn: Txn; allClaims: C
                 </li>
               ))}
             </ul>
-          </>
-        ) : (
-          <p className="text-sm text-ink-3">No open reimbursements to link to. Split an expense first.</p>
-        )
+          )}
+          <div className="mb-2 grid grid-cols-[auto_1fr] items-center gap-x-2 gap-y-2 text-sm">
+            <label htmlFor="payer" className="text-xs text-ink-2">
+              Paid back by
+            </label>
+            <input id="payer" className={input} value={payer} onChange={(e) => setPayer(e.target.value)} placeholder="Friend, employer or store" />
+            <label htmlFor="find" className="text-xs text-ink-2">
+              Purchase
+            </label>
+            <input id="find" className={input} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search place, note or amount…" />
+          </div>
+          {found === null ? (
+            <p className="text-xs text-ink-3">Looking for purchases…</p>
+          ) : found.length === 0 ? (
+            <p className="text-xs text-ink-3">No purchases match. Try another search.</p>
+          ) : (
+            <ul className="flex flex-col gap-1.5">
+              {found.map((p) => (
+                <li key={p.id} className="flex items-center gap-2.5 rounded-lg border border-line p-2.5 text-sm">
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-muted text-xs">{p.icon ?? "❔"}</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-medium">{p.name}</div>
+                    <div className="truncate text-xs text-ink-3">
+                      {fmtDate(p.date)} · {money(-p.amount)}
+                      {p.room < -p.amount - 0.005 ? ` (${money(p.room)} not covered)` : ""}
+                      {p.notes ? ` · ${p.notes}` : ""}
+                    </div>
+                    {p.why && <div className="text-[11px] text-info-ink">{p.why}</div>}
+                  </div>
+                  <button
+                    className={btn.secondary}
+                    disabled={pending || !payer.trim()}
+                    onClick={() => run(() => linkPaymentToPurchase(txn.id, p.id, payer))}
+                  >
+                    Link
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
       ) : (
-        matched.length > 0 && <p className="text-xs text-ink-3">Fully assigned.</p>
+        matched.length > 0 && <p className="text-xs text-ink-3">All of it is linked.</p>
       )}
     </div>
   );

@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS reimbursements (
   amount          REAL NOT NULL CHECK (amount > 0),
   note            TEXT,
   status          TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','settled','forgiven')),
+  auto            INTEGER NOT NULL DEFAULT 0,  -- 1 = made by linking a payment to the purchase it pays back
   created_at      TEXT NOT NULL DEFAULT (datetime('now')),
   closed_at       TEXT
 );
@@ -195,6 +196,7 @@ const hasColumn = (db: Database, table: string, col: string) =>
 
 /** Brings a database made by an older version up to date. Safe to run every start. */
 function migrate(db: Database) {
+  if (!hasColumn(db, "reimbursements", "auto")) db.exec("ALTER TABLE reimbursements ADD COLUMN auto INTEGER NOT NULL DEFAULT 0");
   if (!hasColumn(db, "transactions", "hidden")) db.exec("ALTER TABLE transactions ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0");
   if (!hasColumn(db, "rules", "hide")) {
     db.exec(`ALTER TABLE rules ADD COLUMN hide INTEGER NOT NULL DEFAULT 0;

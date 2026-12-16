@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import {
+  ListChecks,
   ArrowLeftRight,
   BarChart3,
   CalendarClock,
@@ -31,6 +32,7 @@ const NAV = [
   { href: "/budgets", label: "Budgets", icon: PiggyBank },
   { href: "/recurring", label: "Recurring", icon: CalendarClock },
   { href: "/accounts", label: "Accounts", icon: Landmark },
+  { href: "/check", label: "Check everything", icon: ListChecks },
   { href: "/settings", label: "Tags & Rules", icon: Settings },
 ] as const;
 

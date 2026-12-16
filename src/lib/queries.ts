@@ -230,7 +230,7 @@ export interface TxnFilter {
   account?: number;
   category?: number;
   month?: string;
-  type?: "in" | "out" | "shared" | "uncategorized";
+  type?: "in" | "out" | "shared" | "uncategorized" | "unlinked";
   /** Which table: expenses, revenue, transfers & friend paybacks, or everything. */
   view?: TxnView;
   limit?: number;
@@ -260,13 +260,15 @@ export async function listTransactions(f: TxnFilter = {}): Promise<Txn[]> {
     where.push("date BETWEEN ? AND ?");
     args.push(...monthRange(f.month));
   }
-  if (f.view === "expenses") where.push("kind = 'expense'");
+  // Paybacks (friends, work, store refunds) sit with expenses as money back, not with revenue.
+  if (f.view === "expenses") where.push("kind IN ('expense', 'reimbursement')");
   if (f.view === "revenue") where.push("kind = 'income'");
-  if (f.view === "other") where.push("(kind IS NULL OR kind IN ('transfer', 'reimbursement', 'investing'))");
+  if (f.view === "other") where.push("(kind IS NULL OR kind IN ('transfer', 'investing'))");
   if (f.type === "in") where.push("amount > 0");
   if (f.type === "out") where.push("amount < 0");
   if (f.type === "shared") where.push("claim_count > 0");
   if (f.type === "uncategorized") where.push("category = 'Uncategorized'");
+  if (f.type === "unlinked") where.push("kind = 'reimbursement' AND amount - matched_in > 0.005");
   return getDb()
     .prepare(`SELECT * FROM txn_view WHERE ${where.join(" AND ")} ORDER BY date DESC, id DESC LIMIT ?`)
     .all(...args, f.limit ?? 500) as Txn[];

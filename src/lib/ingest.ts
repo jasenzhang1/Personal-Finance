@@ -2,6 +2,7 @@ import type { Database } from "./sqlite";
 import crypto from "node:crypto";
 import { cleanMerchant, guessCategory } from "./categories";
 import { resolveCategory } from "./db";
+import { looksLikePayback } from "./paybacks";
 
 export interface IncomingTxn {
   externalId?: string;
@@ -43,14 +44,24 @@ export function ruleMatches(r: Pick<Rule, "match_text" | "account_id" | "directi
 
 /** Picks merchant, tag and whether to hide a transaction: your rules first, then built-in guesses. */
 export function categorize(db: Database, rules: Rule[], t: IncomingTxn, accountId = 0) {
-  const merchant = t.merchant || cleanMerchant(t.name);
-  const text = `${t.name} ${merchant} ${t.notes ?? ""}`;
+  const text = `${t.name} ${t.merchant || cleanMerchant(t.name)} ${t.notes ?? ""}`;
   const rule = rules.find((r) => ruleMatches(r, { text, accountId, amount: t.amount }));
-  // A hide rule always wins (e.g. paying your own card), even over a tag the source suggested.
-  if (rule?.hide) return { merchant: rule.rename_to || merchant, categoryId: rule.category_id, hidden: true };
-  if (t.category) return { merchant, categoryId: resolveCategory(db, t.category, t.amount), hidden: false };
-  if (rule) return { merchant: rule.rename_to || merchant, categoryId: rule.category_id, hidden: false };
-  return { merchant, categoryId: resolveCategory(db, guessCategory(`${t.name} ${merchant}`, t.amount), t.amount), hidden: false };
+  const merchant = rule?.rename_to || t.merchant || cleanMerchant(t.name);
+  // A hide rule always wins (e.g. paying your own card), and so does any tag rule you made.
+  if (rule && (rule.hide || rule.category_id)) return { merchant, categoryId: rule.category_id, hidden: !!rule.hide };
+  const categoryId = t.category
+    ? resolveCategory(db, t.category, t.amount)
+    : resolveCategory(db, guessCategory(`${t.name} ${merchant}`, t.amount), t.amount);
+  // A friend paying you back, a work reimbursement or a store refund isn't income.
+  if (t.amount > 0) {
+    // Only override the catch-all tags (which may have been renamed), never a tag you picked.
+    const generic = new Set(["Other Income", "Refunds", "Uncategorized"].map((n) => resolveCategory(db, n, t.amount)));
+    const acct = db.prepare("SELECT type, institution FROM accounts WHERE id = ?").get(accountId) as { type: string; institution: string } | undefined;
+    if (acct && (!categoryId || generic.has(categoryId)) && looksLikePayback({ name: t.name, merchant, amount: t.amount }, acct)) {
+      return { merchant, categoryId: resolveCategory(db, "Reimbursement", t.amount), hidden: false };
+    }
+  }
+  return { merchant, categoryId, hidden: false };
 }
 
 /** A stable id for rows that arrive without one (CSV), so re-importing a file doesn't duplicate. */

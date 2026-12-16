@@ -1,0 +1,95 @@
+import { describe, expect, it } from "vitest";
+import { createDb } from "../db";
+import { insertTransactions } from "../ingest";
+import { linkPayback, looksLikePayback, payerName, purchaseCandidates, rankPurchases, unlinkPayback } from "../paybacks";
+
+function setup() {
+  const db = createDb();
+  const acct = (name: string, institution: string, type: string) =>
+    (db.prepare("INSERT INTO accounts (name, institution, type) VALUES (?, ?, ?) RETURNING id").get(name, institution, type) as { id: number }).id;
+  return { db, checking: acct("Checking", "Bank", "cash"), card: acct("Card", "Bank", "credit"), venmo: acct("Personal", "Venmo", "wallet") };
+}
+const txn = (db: ReturnType<typeof createDb>, ext: string) =>
+  db.prepare("SELECT t.id, c.name AS tag, c.kind, v.owed, v.matched_in FROM transactions t JOIN categories c ON c.id = t.category_id JOIN txn_view v ON v.id = t.id WHERE external_id = ?").get(ext) as {
+    id: number;
+    tag: string;
+    kind: string;
+    owed: number;
+    matched_in: number;
+  };
+
+describe("spotting paybacks", () => {
+  const bank = { type: "cash", institution: "Bank" };
+  it("treats friends, work reimbursements and card refunds as paybacks, not income", () => {
+    expect(looksLikePayback({ name: 'Zelle payment from SAM RIVERA for "Parking"', amount: 40 }, bank)).toBe(true);
+    expect(looksLikePayback({ name: "Acme Corp DES:Expensify ID:R1", amount: 18.5 }, bank)).toBe(true);
+    expect(looksLikePayback({ name: 'Jo Park "Uber"', amount: 8 }, { type: "wallet", institution: "Venmo" })).toBe(true);
+    expect(looksLikePayback({ name: "HARBOR OUTFITTERS", amount: 49 }, { type: "credit", institution: "Bank" })).toBe(true);
+  });
+  it("leaves paychecks, card payments and money going out alone", () => {
+    expect(looksLikePayback({ name: "ACME CORP DES:PAYROLL", amount: 2400 }, bank)).toBe(false);
+    expect(looksLikePayback({ name: "PAYMENT - THANK YOU", amount: 500 }, { type: "credit", institution: "Bank" })).toBe(false);
+    expect(looksLikePayback({ name: 'Zelle payment from SAM RIVERA', amount: -40 }, bank)).toBe(false);
+  });
+  it("names who paid", () => {
+    expect(payerName({ name: 'Zelle payment from SAM RIVERA for "Parking"; Conf# x1' })).toBe("Sam Rivera");
+    expect(payerName({ name: "Zelle payment from JO PARK Conf# abc" })).toBe("Jo Park");
+    expect(payerName({ name: 'Jo Park "Uber"' })).toBe("Jo Park");
+    expect(payerName({ name: "Payment from Lee Chen" })).toBe("Lee Chen");
+    expect(payerName({ name: "ACME CORP DES:Expensify ID:R1" })).toBe("Acme Corp");
+    expect(payerName({ name: "HARBOR OUTFITTERS 123", merchant: "Harbor Outfitters" })).toBe("Harbor Outfitters");
+  });
+});
+
+describe("importing paybacks", () => {
+  it("files a friend's Zelle and a card refund under Reimbursement, but a paycheck under income", () => {
+    const { db, checking, card } = setup();
+    insertTransactions(db, checking, [
+      { externalId: "z", date: "2026-03-02", name: 'Zelle payment from SAM RIVERA for "Dinner"', amount: 30, category: "Other Income" },
+      { externalId: "p", date: "2026-03-01", name: "ACME CORP DES:PAYROLL", amount: 2400, category: "Paycheck" },
+    ]);
+    insertTransactions(db, card, [{ externalId: "r", date: "2026-03-03", name: "HARBOR OUTFITTERS", amount: 49 }]);
+    expect(txn(db, "z").kind).toBe("reimbursement");
+    expect(txn(db, "r").kind).toBe("reimbursement");
+    expect(txn(db, "p").kind).toBe("income");
+  });
+});
+
+describe("linking a payback to its purchase", () => {
+  it("lowers what the purchase cost you, and unlinking puts it back", () => {
+    const { db, card, venmo } = setup();
+    insertTransactions(db, card, [{ externalId: "dinner", date: "2026-04-10", name: "HARBOR GRILL", amount: -90 }]);
+    insertTransactions(db, venmo, [{ externalId: "back", date: "2026-04-11", name: 'Jo Park "Harbor grill"', amount: 30 }]);
+    const dinner = txn(db, "dinner").id;
+    const back = txn(db, "back").id;
+
+    const best = purchaseCandidates(db, back)[0];
+    expect(best.id).toBe(dinner);
+
+    expect(linkPayback(db, back, dinner, "Jo Park")).toBe(30);
+    expect(txn(db, "dinner").owed).toBe(30);
+    expect(txn(db, "back").matched_in).toBe(30);
+    expect(txn(db, "back").tag).toBe("Reimbursement");
+    expect(() => linkPayback(db, back, dinner, "Jo Park")).toThrow(/Nothing left/);
+
+    const claim = (db.prepare("SELECT id FROM reimbursements").get() as { id: number }).id;
+    unlinkPayback(db, claim, back);
+    expect(txn(db, "dinner").owed).toBe(0);
+    expect(txn(db, "back").kind).toBe("reimbursement"); // still a payback, just not linked
+    expect(db.prepare("SELECT COUNT(*) AS n FROM reimbursements").get()).toEqual({ n: 0 });
+  });
+
+  it("ranks an exact refund and an even share above unrelated purchases", () => {
+    const base = { notes: null, category: "Food", icon: null };
+    const ranked = rankPurchases(
+      { date: "2026-05-20", amount: 25, name: "Zelle payment from JO PARK", notes: null },
+      [
+        { ...base, id: 1, date: "2026-05-19", name: "Corner Deli", amount: -12, room: 12 },
+        { ...base, id: 2, date: "2026-05-01", name: "Harbor Grill", amount: -100, room: 100 },
+        { ...base, id: 3, date: "2026-04-01", name: "Pottery Shop", amount: -25, room: 25 },
+      ],
+      "Jo Park",
+    );
+    expect(ranked.map((r) => r.id).slice(0, 2)).toEqual([3, 2]);
+  });
+});

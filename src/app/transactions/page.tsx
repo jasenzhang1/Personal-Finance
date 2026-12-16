@@ -10,8 +10,10 @@ export default async function TransactionsPage({ searchParams }: { searchParams:
   const view: TxnView = TXN_VIEWS.includes(sp.view as TxnView)
     ? (sp.view as TxnView)
     : linkedTag
-      ? linkedTag.kind === "expense" ? "expenses" : linkedTag.kind === "income" ? "revenue" : "other"
-      : sp.open || sp.q || sp.type === "in"
+      ? linkedTag.kind === "expense" || linkedTag.kind === "reimbursement" ? "expenses" : linkedTag.kind === "income" ? "revenue" : "other"
+      : sp.type === "unlinked"
+        ? "expenses"
+        : sp.open || sp.q || sp.type === "in"
         ? "all"
         : "expenses";
   const filter: TxnFilter & { view: TxnView } = {

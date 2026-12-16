@@ -10,6 +10,8 @@ import { matchSuggestions } from "@/lib/queries";
 import * as plaid from "@/lib/plaid";
 import { createTag, deleteTag, updateTag, type TagInput } from "@/lib/tags";
 import { createRule } from "@/lib/rules";
+import { linkPayback, payerName, purchaseCandidates, unlinkPayback } from "@/lib/paybacks";
+import { checkStatement, type StatementCheck } from "@/lib/audit";
 
 type Result = { ok: true; message?: string } | { ok: false; error: string };
 
@@ -135,23 +137,8 @@ export async function setClaimStatus(claimId: number, status: "open" | "settled"
 
 export async function deleteClaim(claimId: number): Promise<Result> {
   const db = getDb();
-  const payments = db.prepare("SELECT payment_txn_id FROM reimbursement_matches WHERE reimbursement_id = ?").all(claimId) as { payment_txn_id: number }[];
   db.prepare("DELETE FROM reimbursements WHERE id = ?").run(claimId);
-  payments.forEach((p) => releasePayment(p.payment_txn_id));
   return done();
-}
-
-/** Once a payment has no matches left, it stops being a "Reimbursement" and goes back to income. */
-function releasePayment(paymentTxnId: number) {
-  const db = getDb();
-  const still = db.prepare("SELECT 1 FROM reimbursement_matches WHERE payment_txn_id = ?").get(paymentTxnId);
-  if (!still) {
-    db.prepare("UPDATE transactions SET category_id = ? WHERE id = ? AND category_id = ?").run(
-      categoryId(db, "Other Income"),
-      paymentTxnId,
-      categoryId(db, "Reimbursement"),
-    );
-  }
 }
 
 function applyMatch(claimId: number, paymentTxnId: number, amount: number) {
@@ -183,10 +170,29 @@ export async function matchPayment(claimId: number, paymentTxnId: number, amount
 }
 
 export async function unmatchPayment(claimId: number, paymentTxnId: number): Promise<Result> {
-  const db = getDb();
-  db.prepare("DELETE FROM reimbursement_matches WHERE reimbursement_id = ? AND payment_txn_id = ?").run(claimId, paymentTxnId);
-  releasePayment(paymentTxnId);
+  // The payment stays a "Reimbursement" (a payback not linked to a purchase yet), not income.
+  unlinkPayback(getDb(), claimId, paymentTxnId);
   return done();
+}
+
+/** Purchases a payment might pay back, best guesses first (or matching a search). */
+export async function findPurchases(paymentTxnId: number, q?: string) {
+  return { payer: payerFor(paymentTxnId), candidates: purchaseCandidates(getDb(), paymentTxnId, q) };
+}
+
+function payerFor(id: number) {
+  const t = getDb().prepare("SELECT name, merchant FROM transactions WHERE id = ?").get(id) as { name: string; merchant: string | null } | undefined;
+  return t ? payerName(t) : "";
+}
+
+/** "This payment pays back that purchase." */
+export async function linkPaymentToPurchase(paymentTxnId: number, purchaseTxnId: number, payer: string, amount?: number): Promise<Result> {
+  try {
+    const amt = linkPayback(getDb(), paymentTxnId, purchaseTxnId, payer, amount);
+    return done(`Linked ${amt.toFixed(2)}.`);
+  } catch (e) {
+    return fail(e);
+  }
 }
 
 export async function acceptSuggestions(pairs: { claimId: number; paymentId: number; amount: number }[]): Promise<Result> {
@@ -366,4 +372,22 @@ export async function budgetsFromAverage(): Promise<Result> {
   const up = db.prepare("INSERT INTO budgets (category_id, amount) VALUES (?, ?) ON CONFLICT(category_id) DO UPDATE SET amount = excluded.amount");
   db.transaction(() => rows.forEach((r) => up.run(r.category_id, Math.ceil(r.avg / 5) * 5)))();
   return done(`Set ${rows.length} budgets from your last 3 months.`);
+}
+
+/* ---------------------------------------------------------------- checking */
+
+/** Compare a downloaded statement with what the app has for that account. Changes nothing. */
+export async function checkStatementFile(form: FormData): Promise<({ ok: true } & StatementCheck) | { ok: false; error: string }> {
+  try {
+    const file = form.get("file") as File | null;
+    if (!file || !file.size) throw new Error("Choose a statement file (CSV)");
+    if (file.size > 10 * 1024 * 1024) throw new Error("File is larger than 10 MB");
+    const accountId = Number(form.get("accountId"));
+    if (!accountId) throw new Error("Pick the account this statement is for");
+    const parsed = parseStatement(await file.text(), { flipSign: form.get("flip") === "on" });
+    if (!parsed.rows.length) throw new Error("No transactions found in that file");
+    return { ok: true, ...checkStatement(getDb(), accountId, parsed.rows.map((r) => ({ date: r.date, name: r.name, amount: r.amount }))) };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
 }
