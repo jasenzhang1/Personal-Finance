@@ -1,7 +1,7 @@
 import type { Database } from "./sqlite";
 import crypto from "node:crypto";
 import { cleanMerchant, guessCategory } from "./categories";
-import { categoryId } from "./db";
+import { resolveCategory } from "./db";
 
 export interface IncomingTxn {
   externalId?: string;
@@ -14,24 +14,43 @@ export interface IncomingTxn {
   category?: string; // explicit category name (wins over rules)
 }
 
-interface Rule {
+export interface Rule {
   match_text: string;
   category_id: number;
   rename_to: string | null;
+  hide: number;
+  account_id: number | null;
+  direction: "in" | "out" | null;
 }
 
 export function loadRules(db: Database): Rule[] {
-  return db.prepare("SELECT match_text, category_id, rename_to FROM rules ORDER BY length(match_text) DESC").all() as Rule[];
+  // Most specific first: rules tied to an account or direction, then longer match text.
+  return db
+    .prepare(
+      `SELECT match_text, category_id, rename_to, hide, account_id, direction FROM rules
+       ORDER BY (account_id IS NOT NULL) + (direction IS NOT NULL) DESC, length(match_text) DESC`,
+    )
+    .all() as Rule[];
 }
 
-/** Picks merchant + category for a transaction: user rules first, then built-in guesses. */
-export function categorize(db: Database, rules: Rule[], t: IncomingTxn) {
+/** Does a rule apply? Text is a case-insensitive "contains"; account and direction narrow it. */
+export function ruleMatches(r: Pick<Rule, "match_text" | "account_id" | "direction">, t: { text: string; accountId: number; amount: number }) {
+  if (r.account_id != null && r.account_id !== t.accountId) return false;
+  if (r.direction === "in" && !(t.amount > 0)) return false;
+  if (r.direction === "out" && !(t.amount < 0)) return false;
+  return t.text.toLowerCase().includes(r.match_text.toLowerCase());
+}
+
+/** Picks merchant, tag and whether to hide a transaction: your rules first, then built-in guesses. */
+export function categorize(db: Database, rules: Rule[], t: IncomingTxn, accountId = 0) {
   const merchant = t.merchant || cleanMerchant(t.name);
-  const hay = `${t.name} ${merchant} ${t.notes ?? ""}`.toLowerCase();
-  if (t.category) return { merchant, categoryId: categoryId(db, t.category) };
-  const rule = rules.find((r) => hay.includes(r.match_text.toLowerCase()));
-  if (rule) return { merchant: rule.rename_to || merchant, categoryId: rule.category_id };
-  return { merchant, categoryId: categoryId(db, guessCategory(`${t.name} ${merchant}`, t.amount)) };
+  const text = `${t.name} ${merchant} ${t.notes ?? ""}`;
+  const rule = rules.find((r) => ruleMatches(r, { text, accountId, amount: t.amount }));
+  // A hide rule always wins (e.g. paying your own card), even over a tag the source suggested.
+  if (rule?.hide) return { merchant: rule.rename_to || merchant, categoryId: rule.category_id, hidden: true };
+  if (t.category) return { merchant, categoryId: resolveCategory(db, t.category, t.amount), hidden: false };
+  if (rule) return { merchant: rule.rename_to || merchant, categoryId: rule.category_id, hidden: false };
+  return { merchant, categoryId: resolveCategory(db, guessCategory(`${t.name} ${merchant}`, t.amount), t.amount), hidden: false };
 }
 
 /** A stable id for rows that arrive without one (CSV), so re-importing a file doesn't duplicate. */
@@ -46,8 +65,8 @@ export function insertTransactions(db: Database, accountId: number, txns: Incomi
   const rules = loadRules(db);
   const exists = db.prepare("SELECT id FROM transactions WHERE external_id = ?");
   const insert = db.prepare(
-    `INSERT INTO transactions (account_id, external_id, date, name, merchant, amount, category_id, pending, notes)
-     VALUES (@accountId, @externalId, @date, @name, @merchant, @amount, @categoryId, @pending, @notes)`,
+    `INSERT INTO transactions (account_id, external_id, date, name, merchant, amount, category_id, pending, notes, hidden)
+     VALUES (@accountId, @externalId, @date, @name, @merchant, @amount, @categoryId, @pending, @notes, @hidden)`,
   );
   const seen = new Map<string, number>();
   let added = 0;
@@ -66,7 +85,7 @@ export function insertTransactions(db: Database, accountId: number, txns: Incomi
         duplicates++;
         continue;
       }
-      const { merchant, categoryId } = categorize(db, rules, t);
+      const { merchant, categoryId, hidden } = categorize(db, rules, t, accountId);
       insert.run({
         accountId,
         externalId,
@@ -77,6 +96,7 @@ export function insertTransactions(db: Database, accountId: number, txns: Incomi
         categoryId,
         pending: t.pending ? 1 : 0,
         notes: t.notes ?? null,
+        hidden: hidden ? 1 : 0,
       });
       added++;
     }

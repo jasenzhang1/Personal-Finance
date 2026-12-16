@@ -1,7 +1,7 @@
 import { Database } from "./sqlite";
 import fs from "node:fs";
 import path from "node:path";
-import { DEFAULT_CATEGORIES } from "./categories";
+import { DEFAULT_CATEGORIES, FALLBACK_CATEGORY, PROTECTED_CATEGORIES, type CategoryKind } from "./categories";
 
 /**
  * Money convention used everywhere in the app:
@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS categories (
   name        TEXT NOT NULL UNIQUE,
   group_name  TEXT NOT NULL,
   icon        TEXT NOT NULL DEFAULT '•',
-  kind        TEXT NOT NULL CHECK (kind IN ('income','expense','transfer','reimbursement')),
+  kind        TEXT NOT NULL CHECK (kind IN ('income','expense','transfer','reimbursement','investing')),
   sort        INTEGER NOT NULL DEFAULT 0
 );
 
@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS transactions (
   pending      INTEGER NOT NULL DEFAULT 0,
   notes        TEXT,
   reviewed     INTEGER NOT NULL DEFAULT 0,
+  hidden       INTEGER NOT NULL DEFAULT 0,  -- left out of every table and total (e.g. paying your own card)
   created_at   TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_txn_date ON transactions(date);
@@ -108,7 +109,16 @@ CREATE TABLE IF NOT EXISTS rules (
   match_text  TEXT NOT NULL,               -- case-insensitive "contains"
   category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
   rename_to   TEXT,
+  hide        INTEGER NOT NULL DEFAULT 0,  -- also hide matching transactions
+  account_id  INTEGER REFERENCES accounts(id) ON DELETE CASCADE,  -- only this account (null = any)
+  direction   TEXT CHECK (direction IN ('in','out')),               -- only money in / out (null = both)
   created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Old names of tags you renamed or merged, so imports guessing "Restaurants" land in your "Food".
+CREATE TABLE IF NOT EXISTS category_aliases (
+  name        TEXT PRIMARY KEY COLLATE NOCASE,
+  category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS securities (
@@ -139,16 +149,23 @@ CREATE TABLE IF NOT EXISTS balance_snapshots (
   PRIMARY KEY (account_id, date)
 );
 
+`;
+
+/** Views are recreated on every start so they always match the current columns. */
+const VIEWS = `
+DROP VIEW IF EXISTS claim_view;
+DROP VIEW IF EXISTS txn_view;
+
 -- One row per claim with how much has come back so far.
-CREATE VIEW IF NOT EXISTS claim_view AS
+CREATE VIEW claim_view AS
 SELECT r.id, r.expense_txn_id, r.person_id, r.amount, r.note, r.status, r.created_at, r.closed_at,
        p.name AS person, p.aliases,
        COALESCE((SELECT SUM(m.amount) FROM reimbursement_matches m WHERE m.reimbursement_id = r.id), 0) AS received
 FROM reimbursements r JOIN people p ON p.id = r.person_id;
 
 -- Transactions enriched with account, category and "how much of this is really mine".
-CREATE VIEW IF NOT EXISTS txn_view AS
-SELECT t.id, t.account_id, t.date, t.name, t.merchant, t.amount, t.pending, t.notes, t.reviewed,
+CREATE VIEW txn_view AS
+SELECT t.id, t.account_id, t.date, t.name, t.merchant, t.amount, t.pending, t.notes, t.reviewed, t.hidden,
        a.name AS account_name, a.institution, a.type AS account_type, a.hidden AS account_hidden,
        c.id AS category_id, c.name AS category, c.icon, c.kind, c.group_name,
        COALESCE((SELECT SUM(r.amount) FROM reimbursements r WHERE r.expense_txn_id = t.id AND r.status != 'forgiven'), 0) AS owed,
@@ -167,16 +184,65 @@ function open(file: string): Database {
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
   db.exec(SCHEMA);
+  migrate(db);
+  db.exec(VIEWS);
   ensureCategories(db);
   return db;
 }
 
+const hasColumn = (db: Database, table: string, col: string) =>
+  (db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as { name: string }[]).some((c) => c.name === col);
+
+/** Brings a database made by an older version up to date. Safe to run every start. */
+function migrate(db: Database) {
+  if (!hasColumn(db, "transactions", "hidden")) db.exec("ALTER TABLE transactions ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0");
+  if (!hasColumn(db, "rules", "hide")) {
+    db.exec(`ALTER TABLE rules ADD COLUMN hide INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE rules ADD COLUMN account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE;
+      ALTER TABLE rules ADD COLUMN direction TEXT CHECK (direction IN ('in','out'));`);
+  }
+  // Older databases only allowed four kinds of tag; add 'investing' (SQLite needs a table rebuild for that).
+  const catSql = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'categories'").get() as { sql: string }).sql;
+  if (!catSql.includes("'investing'")) {
+    db.pragma("foreign_keys = OFF");
+    try {
+      db.transaction(() => {
+        db.exec(`DROP VIEW IF EXISTS claim_view;
+          DROP VIEW IF EXISTS txn_view;
+          CREATE TABLE categories_new (
+            id          INTEGER PRIMARY KEY,
+            name        TEXT NOT NULL UNIQUE,
+            group_name  TEXT NOT NULL,
+            icon        TEXT NOT NULL DEFAULT '•',
+            kind        TEXT NOT NULL CHECK (kind IN ('income','expense','transfer','reimbursement','investing')),
+            sort        INTEGER NOT NULL DEFAULT 0
+          );
+          INSERT INTO categories_new (id, name, group_name, icon, kind, sort) SELECT id, name, group_name, icon, kind, sort FROM categories;
+          DROP TABLE categories;
+          ALTER TABLE categories_new RENAME TO categories;`);
+      })();
+    } finally {
+      db.pragma("foreign_keys = ON");
+    }
+  }
+  // The old "Investment Contribution" transfer tag becomes "Investing": not spending, but shown on its own.
+  db.exec(`UPDATE categories SET name = 'Investing', group_name = 'Investing', icon = '📈', kind = 'investing'
+    WHERE name = 'Investment Contribution' AND NOT EXISTS (SELECT 1 FROM categories WHERE name = 'Investing')`);
+}
+
+/**
+ * Seeds the starter tags into a new database. After that the tag list is yours: tags you
+ * rename or delete stay that way. Only the few the app depends on are put back if missing.
+ */
 export function ensureCategories(db: Database) {
   const insert = db.prepare(
     "INSERT OR IGNORE INTO categories (name, group_name, icon, kind, sort) VALUES (?, ?, ?, ?, ?)",
   );
+  const empty = (db.prepare("SELECT COUNT(*) AS n FROM categories").get() as { n: number }).n === 0;
   db.transaction(() => {
-    DEFAULT_CATEGORIES.forEach((c, i) => insert.run(c.name, c.group, c.icon, c.kind, i));
+    DEFAULT_CATEGORIES.forEach((c, i) => {
+      if (empty || PROTECTED_CATEGORIES.includes(c.name)) insert.run(c.name, c.group, c.icon, c.kind, i);
+    });
   })();
 }
 
@@ -198,4 +264,18 @@ export function categoryId(db: Database, name: string): number {
   const row = db.prepare("SELECT id FROM categories WHERE name = ?").get(name) as { id: number } | undefined;
   if (!row) throw new Error(`Unknown category: ${name}`);
   return row.id;
+}
+
+/**
+ * Like categoryId, but never fails: if that tag was renamed or deleted, uses the fallback
+ * for its kind (a starter tag's own kind, otherwise money in = income, money out = expense).
+ */
+export function resolveCategory(db: Database, name: string, amount?: number): number {
+  const row = db.prepare("SELECT id FROM categories WHERE name = ?").get(name) as { id: number } | undefined;
+  if (row) return row.id;
+  const alias = db.prepare("SELECT category_id FROM category_aliases WHERE name = ?").get(name) as { category_id: number } | undefined;
+  if (alias) return alias.category_id;
+  const kind: CategoryKind =
+    DEFAULT_CATEGORIES.find((c) => c.name === name)?.kind ?? (amount !== undefined && amount > 0 ? "income" : "expense");
+  return categoryId(db, FALLBACK_CATEGORY[kind]);
 }

@@ -24,14 +24,15 @@ Your data lives in a SQLite file on your own machine. Nothing is sent anywhere e
 | Page | What it does |
 |---|---|
 | **Dashboard** | Net worth and its 90-day trend, this month's money in and out (vs. the same point last month), spending pace, who owes you, top categories, recent transactions, upcoming bills. |
-| **Transactions** | Search and filter everything. Change a category inline, or open a transaction to rename the merchant, add notes, create a rule ("always categorize Philz as Coffee"), or **split it with friends**. |
+| **Expenses & Revenue** | Separate Expenses and Revenue tables (plus Transfers & paybacks, and Everything), each with its own Date column. Search and filter, change a tag inline, or open a row to rename the place, add notes, create a rule, or **split it with friends**. |
+| **Monthly Summary** | A column per tag for the month, each stacked from its purchases (oldest at the bottom, newest on top). Hover a block to see the purchase; click a column to see which places cost the most and every purchase in date order. Below it, a spreadsheet-style grid of each tag's total for every month of the year, with group subtotals. |
 | **Cash flow** | Income vs. spending for 12 months, spending by category group, income sources, top merchants. Month or trailing-12-month view. |
 | **Reimbursements** | Owed-to-you totals, a per-person balance with a one-click reminder message and a pre-filled Venmo request, every split with its status (*Outstanding*, *Partially paid*, *Paid back*, *Forgiven*), and a **match review queue** that pairs incoming payments with what they pay back. |
 | **Investments** | Portfolio value over time, total gain against cost basis, allocation by asset class, holdings combined across brokerages, dividends and interest. |
 | **Budgets** | Monthly limits per category with an "ahead of pace" warning. One click sets them from your last 3 months. |
 | **Recurring** | Subscriptions and bills detected from history, with the next charge date and price-increase alerts ("Netflix ▲ was $15.49"). |
 | **Accounts** | Link banks via Plaid, import CSV statements, add manual accounts (cash, car, a 401(k)), hide accounts from totals, see credit utilization. |
-| **Rules & People** | Categorization rules, plus friends' Venmo handles and nicknames so their payments are recognized. |
+| **Tags & Rules** | Your own expense tags and revenue tags: add, rename, regroup or delete them any time (tags in the same group get a subtotal). Plus tagging rules, and friends' Venmo handles and nicknames so their payments are recognized. |
 
 ### How reimbursements work
 

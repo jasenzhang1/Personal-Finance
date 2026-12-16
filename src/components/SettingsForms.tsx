@@ -21,31 +21,84 @@ function useRun() {
   return { pending, msg, run };
 }
 
-export function RuleForm({ categories }: { categories: Category[] }) {
+export function RuleForm({ categories, accounts }: { categories: Category[]; accounts: { id: number; label: string }[] }) {
   const { pending, msg, run } = useRun();
-  const [f, setF] = useState({ match: "", cat: String(categories[0]?.id ?? ""), rename: "" });
+  const blank = { match: "", cat: String(categories.find((c) => c.kind === "expense")?.id ?? ""), rename: "", hide: false, account: "", direction: "" };
+  const [f, setF] = useState(blank);
   return (
     <form
-      className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]"
+      className="grid gap-2"
       onSubmit={(e) => {
         e.preventDefault();
-        run(() => addRule(f.match, Number(f.cat), f.rename), () => setF({ ...f, match: "", rename: "" }));
+        run(
+          () =>
+            addRule(f.match, f.hide ? undefined : Number(f.cat), f.rename, {
+              hide: f.hide,
+              accountId: f.account ? Number(f.account) : null,
+              direction: (f.direction || null) as "in" | "out" | null,
+            }),
+          () => setF(blank),
+        );
       }}
     >
-      <input required value={f.match} onChange={(e) => setF({ ...f, match: e.target.value })} placeholder="If description contains…" className={input} />
-      <select value={f.cat} onChange={(e) => setF({ ...f, cat: e.target.value })} className={select}>
-        {categories.map((c) => (
-          <option key={c.id} value={c.id}>
-            {c.icon} {c.name}
-          </option>
-        ))}
-      </select>
-      <input value={f.rename} onChange={(e) => setF({ ...f, rename: e.target.value })} placeholder="Rename to (optional)" className={input} />
-      <button className={btn.primary} disabled={pending}>
-        Add rule
-      </button>
-      {msg && <p className="text-xs text-ink-2 sm:col-span-4">{msg}</p>}
+      <div className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr]">
+        <input required value={f.match} onChange={(e) => setF({ ...f, match: e.target.value })} placeholder="If description contains…" className={input} />
+        {f.hide ? (
+          <div className="flex items-center rounded-lg border border-dashed border-line-strong px-3 text-sm text-ink-2">Hidden from every table</div>
+        ) : (
+          <select value={f.cat} onChange={(e) => setF({ ...f, cat: e.target.value })} className={select} aria-label="Tag">
+            {(["expense", "income", "investing", "transfer", "reimbursement"] as const).map((k) => (
+              <optgroup key={k} label={{ expense: "Expense tags", income: "Revenue tags", investing: "Investing", transfer: "Transfers", reimbursement: "Friend paybacks" }[k]}>
+                {categories
+                  .filter((c) => c.kind === k)
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.icon} {c.name}
+                    </option>
+                  ))}
+              </optgroup>
+            ))}
+          </select>
+        )}
+        <input value={f.rename} onChange={(e) => setF({ ...f, rename: e.target.value })} placeholder="Rename to (optional)" className={input} />
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <select value={f.account} onChange={(e) => setF({ ...f, account: e.target.value })} className={select} aria-label="Only in account">
+          <option value="">In any account</option>
+          {accounts.map((a) => (
+            <option key={a.id} value={a.id}>
+              Only in {a.label}
+            </option>
+          ))}
+        </select>
+        <select value={f.direction} onChange={(e) => setF({ ...f, direction: e.target.value })} className={select} aria-label="Money in or out">
+          <option value="">Money in or out</option>
+          <option value="out">Only money out</option>
+          <option value="in">Only money in</option>
+        </select>
+        <label className="flex items-center gap-2 text-sm text-ink-2">
+          <input type="checkbox" checked={f.hide} onChange={(e) => setF({ ...f, hide: e.target.checked })} />
+          Hide it (e.g. paying your own card)
+        </label>
+        <button className={`${btn.primary} ml-auto`} disabled={pending}>
+          Add rule
+        </button>
+      </div>
+      {msg && <p className="text-xs text-ink-2">{msg}</p>}
     </form>
+  );
+}
+
+/** One-click "always tag X as Y", learned from how you've tagged things. */
+export function SuggestedRule({ match, categoryId, label }: { match: string; categoryId: number; label: string }) {
+  const { pending, msg, run } = useRun();
+  return (
+    <span className="flex items-center gap-2">
+      {msg && <span className="text-xs text-ink-3">{msg}</span>}
+      <button className={btn.secondary} disabled={pending} onClick={() => run(() => addRule(match, categoryId, ""))} aria-label={label}>
+        Make it a rule
+      </button>
+    </span>
   );
 }
 

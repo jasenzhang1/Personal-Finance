@@ -3,7 +3,7 @@
  * Everything is marked source='demo' and can be removed in one click from Accounts.
  */
 import type { Database } from "./sqlite";
-import { categoryId } from "./db";
+import { resolveCategory } from "./db";
 import { addDays } from "./recurring";
 import { snapshotBalances } from "./ingest";
 
@@ -32,7 +32,7 @@ export function seedDemo(db: Database, todayStr: string) {
   const r = rng(42);
   const pick = <T,>(xs: T[]) => xs[Math.floor(r() * xs.length)];
   const between = (a: number, b: number) => round(a + r() * (b - a));
-  const cat = (n: string) => categoryId(db, n);
+  const cat = (n: string) => resolveCategory(db, n);
 
   const mkAccount = db.prepare(
     `INSERT INTO accounts (name, institution, type, subtype, mask, balance, available_balance, credit_limit, source, external_id)
@@ -92,7 +92,7 @@ export function seedDemo(db: Database, todayStr: string) {
         add(savings, d, "TRANSFER FROM CHECKING", "Transfer from Checking", 500, "Transfer");
       }
       if (dom === 3) {
-        add(checking, d, "FIDELITY ROTH IRA CONTRIB", "Fidelity", -500, "Investment Contribution");
+        add(checking, d, "FIDELITY ROTH IRA CONTRIB", "Fidelity", -500, "Investing");
       }
       if (dom === 28) add(savings, d, "INTEREST EARNED", "SoFi", round(18000 * 0.038 / 12 + r() * 4), "Interest");
       if (dom === 8) add(checking, d, "LADWP UTILITY PAYMENT", "LADWP", -between(48, 96), "Utilities");

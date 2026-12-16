@@ -1,4 +1,4 @@
-export type CategoryKind = "income" | "expense" | "transfer" | "reimbursement";
+export type CategoryKind = "income" | "expense" | "transfer" | "reimbursement" | "investing";
 
 export const DEFAULT_CATEGORIES: { name: string; group: string; icon: string; kind: CategoryKind }[] = [
   // Income
@@ -43,8 +43,24 @@ export const DEFAULT_CATEGORIES: { name: string; group: string; icon: string; ki
   // Movement between your own accounts: excluded from cash flow
   { name: "Transfer", group: "Transfers", icon: "🔄", kind: "transfer" },
   { name: "Credit Card Payment", group: "Transfers", icon: "💳", kind: "transfer" },
-  { name: "Investment Contribution", group: "Transfers", icon: "📥", kind: "transfer" },
+  // Money moved into (or back out of) investments: not spending, shown on its own
+  { name: "Investing", group: "Investing", icon: "📈", kind: "investing" },
 ];
+
+/**
+ * Tags the app itself relies on (fallbacks for imports, friend paybacks, transfers).
+ * They can get a new icon or group, but can't be renamed or deleted.
+ */
+export const PROTECTED_CATEGORIES = ["Uncategorized", "Other Income", "Reimbursement", "Transfer", "Credit Card Payment", "Investing"];
+
+/** Where a transaction goes when the tag it would get no longer exists. */
+export const FALLBACK_CATEGORY: Record<CategoryKind, string> = {
+  expense: "Uncategorized",
+  income: "Other Income",
+  reimbursement: "Reimbursement",
+  transfer: "Transfer",
+  investing: "Investing",
+};
 
 /** Built-in keyword guesses, applied after the user's own rules. Lowercase "contains". */
 const KEYWORDS: [string[], string][] = [

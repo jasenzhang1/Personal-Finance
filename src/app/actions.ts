@@ -8,6 +8,8 @@ import { clearDemo, seedDemo } from "@/lib/demo";
 import { today } from "@/lib/format";
 import { matchSuggestions } from "@/lib/queries";
 import * as plaid from "@/lib/plaid";
+import { createTag, deleteTag, updateTag, type TagInput } from "@/lib/tags";
+import { createRule } from "@/lib/rules";
 
 type Result = { ok: true; message?: string } | { ok: false; error: string };
 
@@ -30,6 +32,44 @@ export async function setCategory(txnId: number, catId: number, opts: { applyToM
     return done(`Rule saved. Updated ${n} transaction${n === 1 ? "" : "s"} from ${t.m}.`);
   }
   return done();
+}
+
+/* ---------------------------------------------------------------- tags */
+
+/** Creates an expense or revenue tag, and optionally puts a transaction under it right away. */
+export async function addTag(tag: TagInput, txnId?: number): Promise<Result & { id?: number }> {
+  try {
+    const db = getDb();
+    const id = createTag(db, tag);
+    if (txnId) db.prepare("UPDATE transactions SET category_id = ?, reviewed = 1 WHERE id = ?").run(id, txnId);
+    return { ...done(`Added tag "${tag.name.trim()}".`), id };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+export async function editTag(id: number, patch: { name?: string; group?: string; icon?: string }): Promise<Result> {
+  try {
+    updateTag(getDb(), id, patch);
+    return done("Saved.");
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+export async function removeTag(id: number): Promise<Result> {
+  try {
+    const { moved, to } = deleteTag(getDb(), id);
+    return done(moved ? `Deleted. ${moved} transaction${moved === 1 ? "" : "s"} moved to ${to}.` : "Deleted.");
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+/** Hide a transaction from every table and total (or bring it back). */
+export async function setHidden(txnId: number, hidden: boolean): Promise<Result> {
+  getDb().prepare("UPDATE transactions SET hidden = ?, reviewed = 1 WHERE id = ?").run(hidden ? 1 : 0, txnId);
+  return done(hidden ? "Hidden. Find it again under the Hidden tab." : "Back in your tables and totals.");
 }
 
 export async function setNotes(txnId: number, notes: string): Promise<Result> {
@@ -184,18 +224,19 @@ export async function setBudget(catId: number, amount: number | null): Promise<R
   return done();
 }
 
-export async function addRule(matchText: string, catId: number, renameTo: string): Promise<Result> {
-  const db = getDb();
-  if (!matchText.trim()) return { ok: false, error: "Enter text to match" };
-  db.prepare("INSERT INTO rules (match_text, category_id, rename_to) VALUES (?, ?, ?)").run(matchText.trim(), catId, renameTo.trim() || null);
-  const like = `%${matchText.trim()}%`;
-  const n = db
-    .prepare(
-      `UPDATE transactions SET category_id = ?, merchant = COALESCE(?, merchant)
-       WHERE (name LIKE ? OR merchant LIKE ?) AND id NOT IN (SELECT payment_txn_id FROM reimbursement_matches)`,
-    )
-    .run(catId, renameTo.trim() || null, like, like).changes;
-  return done(`Rule added and applied to ${n} existing transaction${n === 1 ? "" : "s"}.`);
+export async function addRule(
+  matchText: string,
+  catId: number | undefined,
+  renameTo: string,
+  opts: { hide?: boolean; accountId?: number | null; direction?: "in" | "out" | null } = {},
+): Promise<Result> {
+  try {
+    const { applied } = createRule(getDb(), { match: matchText, categoryId: catId, renameTo, ...opts });
+    const verb = opts.hide ? "hid" : "applied to";
+    return done(`Rule added and ${verb} ${applied} existing transaction${applied === 1 ? "" : "s"}.`);
+  } catch (e) {
+    return fail(e);
+  }
 }
 
 export async function deleteRule(id: number): Promise<Result> {
@@ -317,7 +358,7 @@ export async function budgetsFromAverage(): Promise<Result> {
   const rows = db
     .prepare(
       `SELECT category_id, SUM(-amount - owed) / 3.0 AS avg FROM txn_view
-       WHERE kind = 'expense' AND account_hidden = 0
+       WHERE kind = 'expense' AND account_hidden = 0 AND hidden = 0
          AND date >= date('now', 'start of month', '-3 months') AND date < date('now', 'start of month')
        GROUP BY category_id HAVING avg > 5`,
     )

@@ -116,8 +116,8 @@ const PFC: Record<string, string> = {
   INCOME_INTEREST_EARNED: "Interest",
   INCOME_TAX_REFUND: "Refunds",
   INCOME_OTHER_INCOME: "Other Income",
-  TRANSFER_IN_INVESTMENT_AND_RETIREMENT_FUNDS: "Transfer",
-  TRANSFER_OUT_INVESTMENT_AND_RETIREMENT_FUNDS: "Investment Contribution",
+  TRANSFER_IN_INVESTMENT_AND_RETIREMENT_FUNDS: "Investing",
+  TRANSFER_OUT_INVESTMENT_AND_RETIREMENT_FUNDS: "Investing",
   LOAN_PAYMENTS_CREDIT_CARD_PAYMENT: "Credit Card Payment",
   FOOD_AND_DRINK_GROCERIES: "Groceries",
   FOOD_AND_DRINK_COFFEE: "Coffee",
@@ -156,9 +156,16 @@ const PFC_PRIMARY: Record<string, string> = {
   TRANSPORTATION: "Gas",
 };
 
-function toIncoming(t: PlaidTxn): IncomingTxn {
+/** Venmo, PayPal, Cash App: money to or from a person here is spending or income, not moving your own money. */
+export const isPeerApp = (institution: string | null | undefined) => /venmo|paypal|cash app/i.test(institution ?? "");
+
+function toIncoming(t: PlaidTxn, peerApp = false): IncomingTxn {
   const pfc = t.personal_finance_category;
   let category = pfc ? PFC[pfc.detailed] ?? PFC_PRIMARY[pfc.primary] : undefined;
+  // Plaid calls every Venmo payment a "transfer". Paying a friend for dinner is spending, and their
+  // payment to you is a payback or income: let your rules (or "needs a tag") decide instead.
+  // Cash-outs to your bank are still caught by your hide rules.
+  if (peerApp && category === "Transfer") category = t.amount > 0 ? "Uncategorized" : "Other Income";
   // Venmo/Zelle money from a person is likely a reimbursement or a gift, not "income";
   // leave it uncategorized-ish so the reimbursement matcher can claim it.
   if (category === "Transfer" && t.amount < 0 && /venmo|zelle|cash app|paypal/i.test(t.name)) category = "Other Income";
@@ -209,6 +216,7 @@ export async function syncItem(itemDbId: number) {
     }
     const acctId = (ext: string) =>
       (db.prepare("SELECT id FROM accounts WHERE external_id = ?").get(ext) as { id: number } | undefined)?.id;
+    const peer = isPeerApp(item.institution_name);
 
     // 2. Transactions (incremental via cursor)
     let cursor = item.cursor ?? undefined;
@@ -226,7 +234,7 @@ export async function syncItem(itemDbId: number) {
           upd.run(x.date, x.name, x.amount, 0, t.transaction_id);
           continue;
         }
-        byAccount.set(id, [...(byAccount.get(id) ?? []), toIncoming(t)]);
+        byAccount.set(id, [...(byAccount.get(id) ?? []), toIncoming(t, peer)]);
       }
       for (const [id, txns] of byAccount) insertTransactions(db, id, txns);
       for (const t of data.modified) {

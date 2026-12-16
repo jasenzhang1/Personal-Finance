@@ -174,7 +174,7 @@ export default async function Dashboard() {
         </Card>
 
         <Card>
-          <CardTitle action={<CardLink href="/transactions">All transactions</CardLink>}>Recent transactions</CardTitle>
+          <CardTitle action={<CardLink href="/transactions?view=all">All transactions</CardLink>}>Recent transactions</CardTitle>
           <ul className="-mx-2 flex flex-col">
             {txns.map((t) => (
               <li key={t.id}>

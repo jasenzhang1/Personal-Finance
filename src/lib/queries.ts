@@ -5,6 +5,7 @@ import { claimStatus, suggestMatches, type ClaimStatus, type MatchSuggestion } f
 import { detectRecurring } from "./recurring";
 import { addDays } from "./recurring";
 import { monthEnd, shiftMonth, today, ym } from "./format";
+import type { SummaryItem } from "./summary";
 
 /* ---------------------------------------------------------------- types */
 
@@ -35,13 +36,14 @@ export interface Txn {
   amount: number;
   pending: number;
   notes: string | null;
+  hidden: number;
   account_name: string;
   institution: string;
   account_type: string;
   category_id: number | null;
   category: string | null;
   icon: string | null;
-  kind: "income" | "expense" | "transfer" | "reimbursement" | null;
+  kind: "income" | "expense" | "transfer" | "reimbursement" | "investing" | null;
   group_name: string | null;
   owed: number;
   claim_count: number;
@@ -59,7 +61,8 @@ export interface Category {
 /** Liabilities are stored as positive balances owed. */
 export const isLiability = (type: string) => type === "credit" || type === "loan";
 
-const VISIBLE = "account_hidden = 0";
+/** Left out everywhere: accounts you hid, and transactions you (or a rule) hid, like paying your own card. */
+const VISIBLE = "account_hidden = 0 AND hidden = 0";
 
 /* ---------------------------------------------------------------- accounts */
 
@@ -228,12 +231,17 @@ export interface TxnFilter {
   category?: number;
   month?: string;
   type?: "in" | "out" | "shared" | "uncategorized";
+  /** Which table: expenses, revenue, transfers & friend paybacks, or everything. */
+  view?: TxnView;
   limit?: number;
 }
 
+export type TxnView = "expenses" | "revenue" | "other" | "all" | "hidden";
+export const TXN_VIEWS: TxnView[] = ["expenses", "revenue", "other", "all", "hidden"];
+
 export async function listTransactions(f: TxnFilter = {}): Promise<Txn[]> {
   await connection();
-  const where: string[] = [VISIBLE];
+  const where: string[] = [f.view === "hidden" ? "account_hidden = 0 AND hidden = 1" : VISIBLE];
   const args: (string | number)[] = [];
   if (f.q) {
     where.push("(name LIKE ? OR merchant LIKE ? OR notes LIKE ? OR category LIKE ? OR printf('%.2f', abs(amount)) LIKE ?)");
@@ -252,6 +260,9 @@ export async function listTransactions(f: TxnFilter = {}): Promise<Txn[]> {
     where.push("date BETWEEN ? AND ?");
     args.push(...monthRange(f.month));
   }
+  if (f.view === "expenses") where.push("kind = 'expense'");
+  if (f.view === "revenue") where.push("kind = 'income'");
+  if (f.view === "other") where.push("(kind IS NULL OR kind IN ('transfer', 'reimbursement', 'investing'))");
   if (f.type === "in") where.push("amount > 0");
   if (f.type === "out") where.push("amount < 0");
   if (f.type === "shared") where.push("claim_count > 0");
@@ -333,7 +344,7 @@ export async function candidatePayments(): Promise<(Txn & { remaining: number })
   const rows = getDb()
     .prepare(
       `SELECT * FROM txn_view
-       WHERE amount > 0 AND amount - matched_in > 0.005
+       WHERE ${VISIBLE} AND amount > 0 AND amount - matched_in > 0.005
          AND (kind IN ('reimbursement') OR category IN ('Other Income', 'Refunds', 'Uncategorized', 'Side Income'))
          AND date >= date('now', '-180 days')
        ORDER BY date DESC`,
@@ -366,7 +377,7 @@ export async function budgetsForMonth(month: string) {
   return getDb()
     .prepare(
       `SELECT c.id AS category_id, c.name AS category, c.icon, c.group_name, b.amount AS budget,
-         COALESCE((SELECT SUM(-amount - owed) FROM txn_view t WHERE t.category_id = c.id AND t.account_hidden = 0 AND t.date BETWEEN ? AND ?), 0) AS spent
+         COALESCE((SELECT SUM(-amount - owed) FROM txn_view t WHERE t.category_id = c.id AND t.account_hidden = 0 AND t.hidden = 0 AND t.date BETWEEN ? AND ?), 0) AS spent
        FROM categories c LEFT JOIN budgets b ON b.category_id = c.id
        WHERE c.kind = 'expense' ORDER BY c.sort`,
     )
@@ -416,7 +427,7 @@ export async function investmentIncome(from: string, to: string) {
   return (
     getDb()
       .prepare(
-        `SELECT COALESCE(SUM(amount), 0) AS v FROM txn_view WHERE category IN ('Dividends', 'Interest') AND date BETWEEN ? AND ?`,
+        `SELECT COALESCE(SUM(amount), 0) AS v FROM txn_view WHERE ${VISIBLE} AND category IN ('Dividends', 'Interest') AND date BETWEEN ? AND ?`,
       )
       .get(from, to) as { v: number }
   ).v;
@@ -458,12 +469,102 @@ export async function spendingPace(month: string) {
   return out;
 }
 
+export interface RuleRow {
+  id: number;
+  match_text: string;
+  rename_to: string | null;
+  hide: number;
+  direction: "in" | "out" | null;
+  account_id: number | null;
+  account: string | null;
+  category: string;
+  icon: string;
+  category_id: number;
+}
+
 export async function getRules() {
   await connection();
   return getDb()
     .prepare(
-      `SELECT r.id, r.match_text, r.rename_to, c.name AS category, c.icon, c.id AS category_id FROM rules r
-       JOIN categories c ON c.id = r.category_id ORDER BY r.created_at DESC`,
+      `SELECT r.id, r.match_text, r.rename_to, r.hide, r.direction, r.account_id, a.institution || ' · ' || a.name AS account,
+         c.name AS category, c.icon, c.id AS category_id
+       FROM rules r JOIN categories c ON c.id = r.category_id LEFT JOIN accounts a ON a.id = r.account_id
+       ORDER BY r.hide DESC, r.created_at DESC, r.id DESC`,
     )
-    .all() as { id: number; match_text: string; rename_to: string | null; category: string; icon: string; category_id: number }[];
+    .all() as RuleRow[];
+}
+
+/* ---------------------------------------------------------------- monthly summary */
+
+/**
+ * Every expense (your share) or revenue transaction in a date range, with its tag.
+ * Amounts are positive for money spent (expenses) or received (revenue); refunds come out negative.
+ */
+export async function summaryItems(from: string, to: string, view: "expenses" | "revenue"): Promise<SummaryItem[]> {
+  await connection();
+  const amount = view === "expenses" ? "-amount - owed" : "amount";
+  return getDb()
+    .prepare(
+      `SELECT id, date, COALESCE(merchant, name) AS merchant, notes AS item, ROUND(${amount}, 2) AS amount,
+         category_id, category, icon, group_name, account_name AS account
+       FROM txn_view
+       WHERE ${VISIBLE} AND kind = ? AND date BETWEEN ? AND ? AND abs(${amount}) > 0.004
+       ORDER BY date, id`,
+    )
+    .all(view === "expenses" ? "expense" : "income", from, to) as SummaryItem[];
+}
+
+/** Totals per tag per month for one calendar year (feeds the spreadsheet-style grid). */
+export async function yearTagCells(year: number, view: "expenses" | "revenue") {
+  await connection();
+  const amount = view === "expenses" ? "-amount - owed" : "amount";
+  return getDb()
+    .prepare(
+      `SELECT category_id, CAST(substr(date, 6, 2) AS INTEGER) AS month, SUM(${amount}) AS amount
+       FROM txn_view
+       WHERE ${VISIBLE} AND kind = ? AND date BETWEEN ? AND ?
+       GROUP BY category_id, month`,
+    )
+    .all(view === "expenses" ? "expense" : "income", `${year}-01-01`, `${year}-12-31`) as { category_id: number; month: number; amount: number }[];
+}
+
+export interface TagWithUsage extends Category {
+  sort: number;
+  txn_count: number;
+}
+
+/** All tags with how many transactions use each (for the tag manager). */
+export async function getTagsWithUsage(): Promise<TagWithUsage[]> {
+  await connection();
+  return getDb()
+    .prepare(
+      `SELECT c.*, (SELECT COUNT(*) FROM transactions t WHERE t.category_id = c.id) AS txn_count
+       FROM categories c ORDER BY c.sort, c.id`,
+    )
+    .all() as TagWithUsage[];
+}
+
+/** Net money moved into investments each month of a year (out of your accounts = positive). */
+export async function yearInvesting(year: number): Promise<number[]> {
+  await connection();
+  const rows = getDb()
+    .prepare(
+      `SELECT CAST(substr(date, 6, 2) AS INTEGER) AS month, SUM(-amount) AS amount FROM txn_view
+       WHERE ${VISIBLE} AND kind = 'investing' AND date BETWEEN ? AND ? GROUP BY month`,
+    )
+    .all(`${year}-01-01`, `${year}-12-31`) as { month: number; amount: number }[];
+  const out = Array(12).fill(0);
+  rows.forEach((r) => (out[r.month - 1] = Math.round(r.amount * 100) / 100));
+  return out;
+}
+
+/** Your tagging history, for suggesting rules: what you tagged by hand, per place. */
+export async function taggingHistory() {
+  await connection();
+  return getDb()
+    .prepare(
+      `SELECT COALESCE(merchant, name) AS merchant, category_id, category, icon, kind, reviewed, account_id
+       FROM txn_view WHERE ${VISIBLE} AND category_id IS NOT NULL`,
+    )
+    .all() as { merchant: string; category_id: number; category: string; icon: string; kind: string; reviewed: number; account_id: number }[];
 }

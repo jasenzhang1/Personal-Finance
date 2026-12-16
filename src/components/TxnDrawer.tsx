@@ -3,7 +3,7 @@
 import clsx from "clsx";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, useTransition } from "react";
-import { Plus, Trash2, X } from "lucide-react";
+import { Eye, EyeOff, Plus, Trash2, X } from "lucide-react";
 import type { Category, Claim, Txn } from "@/lib/queries";
 import { fmtDate, money } from "@/lib/format";
 import { splitEvenly } from "@/lib/reimbursement-logic";
@@ -13,24 +13,25 @@ import {
   setCategory,
   setClaimStatus,
   setMerchant,
+  setHidden,
   setNotes,
   splitTransaction,
   unmatchPayment,
 } from "@/app/actions";
 import { Amount, Avatar, Badge, btn, input } from "./ui";
 import { ClaimBadge } from "./ClaimStatus";
-import { CategorySelect } from "./TransactionsView";
+import { TagSelect } from "./Tags";
 
 type Props = {
   txn: Txn;
-  grouped: [string, Category[]][];
+  categories: Category[];
   people: string[];
   claims: Claim[];
   allClaims: Claim[];
   onClose: () => void;
 };
 
-export function TxnDrawer({ txn, grouped, people, claims, allClaims, onClose }: Props) {
+export function TxnDrawer({ txn, categories, people, claims, allClaims, onClose }: Props) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -97,12 +98,20 @@ export function TxnDrawer({ txn, grouped, people, claims, allClaims, onClose }: 
           </div>
 
           <div>
-            <div className="mb-2 text-xs font-semibold tracking-wide text-ink-2 uppercase">Category</div>
-            <CategorySelect txn={txn} grouped={grouped} onChange={(id) => run(() => setCategory(txn.id, id, { applyToMerchant: applyAll }))} />
+            <div className="mb-2 text-xs font-semibold tracking-wide text-ink-2 uppercase">Tag</div>
+            <TagSelect txn={txn} categories={categories} onChange={(id) => run(() => setCategory(txn.id, id, { applyToMerchant: applyAll }))} />
             <label className="mt-2 flex items-center gap-2 text-xs text-ink-2">
               <input type="checkbox" checked={applyAll} onChange={(e) => setApplyAll(e.target.checked)} />
               Also apply to every transaction from {txn.merchant ?? txn.name} (creates a rule)
             </label>
+            <button
+              type="button"
+              className={clsx(btn.ghost, "mt-2 -ml-2.5")}
+              onClick={() => run(() => setHidden(txn.id, !txn.hidden))}
+            >
+              {txn.hidden ? <Eye size={14} /> : <EyeOff size={14} />}
+              {txn.hidden ? "Unhide: count it again" : "Hide from all tables and totals"}
+            </button>
           </div>
 
           <div>

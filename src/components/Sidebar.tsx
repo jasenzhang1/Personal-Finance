@@ -8,6 +8,7 @@ import {
   ArrowLeftRight,
   BarChart3,
   CalendarClock,
+  ChartColumnStacked,
   Handshake,
   LayoutDashboard,
   Landmark,
@@ -22,14 +23,15 @@ import { syncNow } from "@/app/actions";
 
 const NAV = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/transactions", label: "Transactions", icon: ArrowLeftRight },
+  { href: "/transactions", label: "Expenses & Revenue", icon: ArrowLeftRight },
+  { href: "/summary", label: "Monthly Summary", icon: ChartColumnStacked },
   { href: "/cash-flow", label: "Cash Flow", icon: BarChart3 },
   { href: "/reimbursements", label: "Reimbursements", icon: Handshake, badge: "reimb" },
   { href: "/investments", label: "Investments", icon: LineChart },
   { href: "/budgets", label: "Budgets", icon: PiggyBank },
   { href: "/recurring", label: "Recurring", icon: CalendarClock },
   { href: "/accounts", label: "Accounts", icon: Landmark },
-  { href: "/settings", label: "Rules & People", icon: Settings },
+  { href: "/settings", label: "Tags & Rules", icon: Settings },
 ] as const;
 
 export function Sidebar({ counts, canSync }: { counts: { reimb: number }; canSync: boolean }) {

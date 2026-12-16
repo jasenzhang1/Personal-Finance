@@ -1,10 +1,21 @@
 import { PageHeader } from "@/components/ui";
 import { TransactionsView } from "@/components/TransactionsView";
-import { getAccounts, getCategories, getPeople, listClaims, listTransactions, type TxnFilter } from "@/lib/queries";
+import { getAccounts, getCategories, getPeople, listClaims, listTransactions, TXN_VIEWS, type TxnFilter, type TxnView } from "@/lib/queries";
 
 export default async function TransactionsPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
-  const filter: TxnFilter = {
+  const categories = await getCategories();
+  // Links from elsewhere (a tag, a search, one transaction) may not say which table: pick the one that has it.
+  const linkedTag = sp.category ? categories.find((c) => c.id === Number(sp.category)) : undefined;
+  const view: TxnView = TXN_VIEWS.includes(sp.view as TxnView)
+    ? (sp.view as TxnView)
+    : linkedTag
+      ? linkedTag.kind === "expense" ? "expenses" : linkedTag.kind === "income" ? "revenue" : "other"
+      : sp.open || sp.q || sp.type === "in"
+        ? "all"
+        : "expenses";
+  const filter: TxnFilter & { view: TxnView } = {
+    view,
     q: sp.q || undefined,
     account: sp.account ? Number(sp.account) : undefined,
     category: sp.category ? Number(sp.category) : undefined,
@@ -12,16 +23,15 @@ export default async function TransactionsPage({ searchParams }: { searchParams:
     type: (sp.type as TxnFilter["type"]) || undefined,
     limit: 1000,
   };
-  const [txns, categories, accounts, people, claims] = await Promise.all([
+  const [txns, accounts, people, claims] = await Promise.all([
     listTransactions(filter),
-    getCategories(),
     getAccounts(),
     getPeople(),
     listClaims(),
   ]);
   return (
     <>
-      <PageHeader title="Transactions" subtitle="Click any transaction to recategorize it, add notes, or split it with friends." />
+      <PageHeader title="Expenses & Revenue" subtitle="Click a row to add a note, split it with friends, or make a rule. Change a tag right in the table." />
       <TransactionsView
         txns={txns}
         categories={categories}

@@ -209,7 +209,7 @@ export function ReimbursementsBoard({ claims, suggestions, payments, tab, person
               {tab === "open" ? (
                 <>Nobody owes you money right now. </>
               ) : null}
-              Open any purchase in <Link href="/transactions?type=out" className="text-accent">Transactions</Link> and choose &ldquo;Split with friends&rdquo; to start tracking.
+              Open any purchase in <Link href="/transactions?view=expenses" className="text-accent">Expenses</Link> and choose &ldquo;Split with friends&rdquo; to start tracking.
             </Empty>
           </div>
         ) : (
