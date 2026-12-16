@@ -1,5 +1,20 @@
 # Ledgerly
 
+## ▶ Open the app
+
+1. Open a terminal in this folder (in VS Code: **Terminal → New Terminal**).
+2. Run:
+   ```bash
+   npm run dev
+   ```
+3. Go to **http://localhost:3000** in your browser.
+
+Keep the terminal open while you use the app. Press **Ctrl + C** in it to stop.
+
+> If it says a command or module is missing (after a fresh clone, or after pulling changes), run `npm install` once and try again. First time on a new computer? See [Getting started](#getting-started).
+
+---
+
 A private, self-hosted personal finance app. It brings every account into one place (SoFi, Bank of America, Venmo, PayPal, Fidelity, Robinhood, and more), shows what's coming in and going out, and does something the big apps don't do well: **it tracks money friends owe you**, matches their Venmo/Zelle paybacks to the original charge, and keeps those paybacks out of your income.
 
 Your data lives in a SQLite file on your own machine. Nothing is sent anywhere except to Plaid when you link a bank.
