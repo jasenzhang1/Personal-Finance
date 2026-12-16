@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type { Database } from "./sqlite";
 import crypto from "node:crypto";
 import { cleanMerchant, guessCategory } from "./categories";
 import { categoryId } from "./db";
@@ -20,12 +20,12 @@ interface Rule {
   rename_to: string | null;
 }
 
-export function loadRules(db: Database.Database): Rule[] {
+export function loadRules(db: Database): Rule[] {
   return db.prepare("SELECT match_text, category_id, rename_to FROM rules ORDER BY length(match_text) DESC").all() as Rule[];
 }
 
 /** Picks merchant + category for a transaction: user rules first, then built-in guesses. */
-export function categorize(db: Database.Database, rules: Rule[], t: IncomingTxn) {
+export function categorize(db: Database, rules: Rule[], t: IncomingTxn) {
   const merchant = t.merchant || cleanMerchant(t.name);
   const hay = `${t.name} ${merchant} ${t.notes ?? ""}`.toLowerCase();
   if (t.category) return { merchant, categoryId: categoryId(db, t.category) };
@@ -42,7 +42,7 @@ export function fingerprint(accountId: number, t: IncomingTxn, nth: number) {
   );
 }
 
-export function insertTransactions(db: Database.Database, accountId: number, txns: IncomingTxn[]) {
+export function insertTransactions(db: Database, accountId: number, txns: IncomingTxn[]) {
   const rules = loadRules(db);
   const exists = db.prepare("SELECT id FROM transactions WHERE external_id = ?");
   const insert = db.prepare(
@@ -84,7 +84,7 @@ export function insertTransactions(db: Database.Database, accountId: number, txn
   return { added, duplicates };
 }
 
-export function snapshotBalances(db: Database.Database, date: string) {
+export function snapshotBalances(db: Database, date: string) {
   db.prepare(
     `INSERT INTO balance_snapshots (account_id, date, balance)
      SELECT id, ?, balance FROM accounts WHERE true

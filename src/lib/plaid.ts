@@ -223,7 +223,7 @@ export async function syncItem(itemDbId: number) {
         // by turning the pending row into the posted one, with the final amount (tips!).
         if (t.pending_transaction_id && carryOverPending(t.pending_transaction_id, t.transaction_id)) {
           const x = toIncoming(t);
-          upd.run(x.date, x.name, x.amount, 0, x.externalId);
+          upd.run(x.date, x.name, x.amount, 0, t.transaction_id);
           continue;
         }
         byAccount.set(id, [...(byAccount.get(id) ?? []), toIncoming(t)]);
@@ -231,7 +231,7 @@ export async function syncItem(itemDbId: number) {
       for (const [id, txns] of byAccount) insertTransactions(db, id, txns);
       for (const t of data.modified) {
         const x = toIncoming(t);
-        upd.run(x.date, x.name, x.amount, x.pending ? 1 : 0, x.externalId);
+        upd.run(x.date, x.name, x.amount, x.pending ? 1 : 0, t.transaction_id);
       }
       const del = db.prepare("DELETE FROM transactions WHERE external_id = ?");
       for (const r of data.removed) if (r.transaction_id) del.run(r.transaction_id);

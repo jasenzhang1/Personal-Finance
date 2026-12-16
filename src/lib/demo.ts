@@ -2,7 +2,7 @@
  * Realistic demo data so the app is explorable before any real account is linked.
  * Everything is marked source='demo' and can be removed in one click from Accounts.
  */
-import type Database from "better-sqlite3";
+import type { Database } from "./sqlite";
 import { categoryId } from "./db";
 import { addDays } from "./recurring";
 import { snapshotBalances } from "./ingest";
@@ -19,7 +19,7 @@ function rng(seed: number) {
 
 const round = (n: number) => Math.round(n * 100) / 100;
 
-export function clearDemo(db: Database.Database) {
+export function clearDemo(db: Database) {
   db.transaction(() => {
     db.prepare("DELETE FROM accounts WHERE source = 'demo'").run();
     db.prepare("DELETE FROM people WHERE id NOT IN (SELECT person_id FROM reimbursements)").run();
@@ -27,7 +27,7 @@ export function clearDemo(db: Database.Database) {
   })();
 }
 
-export function seedDemo(db: Database.Database, todayStr: string) {
+export function seedDemo(db: Database, todayStr: string) {
   clearDemo(db);
   const r = rng(42);
   const pick = <T,>(xs: T[]) => xs[Math.floor(r() * xs.length)];

@@ -1,4 +1,4 @@
-import Database from "better-sqlite3";
+import { Database } from "./sqlite";
 import fs from "node:fs";
 import path from "node:path";
 import { DEFAULT_CATEGORIES } from "./categories";
@@ -159,9 +159,9 @@ JOIN accounts a ON a.id = t.account_id
 LEFT JOIN categories c ON c.id = t.category_id;
 `;
 
-type GlobalWithDb = typeof globalThis & { __financeDb?: Database.Database };
+type GlobalWithDb = typeof globalThis & { __financeDb?: Database };
 
-function open(file: string): Database.Database {
+function open(file: string): Database {
   if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true });
   const db = new Database(file);
   db.pragma("journal_mode = WAL");
@@ -171,7 +171,7 @@ function open(file: string): Database.Database {
   return db;
 }
 
-export function ensureCategories(db: Database.Database) {
+export function ensureCategories(db: Database) {
   const insert = db.prepare(
     "INSERT OR IGNORE INTO categories (name, group_name, icon, kind, sort) VALUES (?, ?, ?, ?, ?)",
   );
@@ -180,7 +180,7 @@ export function ensureCategories(db: Database.Database) {
   })();
 }
 
-export function getDb(): Database.Database {
+export function getDb(): Database {
   const g = globalThis as GlobalWithDb;
   if (!g.__financeDb) {
     const file = process.env.DATABASE_PATH || path.join(process.cwd(), "data", "finance.db");
@@ -194,7 +194,7 @@ export function createDb(file = ":memory:") {
   return open(file);
 }
 
-export function categoryId(db: Database.Database, name: string): number {
+export function categoryId(db: Database, name: string): number {
   const row = db.prepare("SELECT id FROM categories WHERE name = ?").get(name) as { id: number } | undefined;
   if (!row) throw new Error(`Unknown category: ${name}`);
   return row.id;

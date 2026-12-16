@@ -27,7 +27,7 @@ Your data lives in a SQLite file on your own machine. Nothing is sent anywhere e
 
 ## Getting started
 
-Requires Node.js 20.9 or newer.
+Requires Node.js 22.13 or newer (it uses Node's built-in SQLite, so there is nothing native to compile). The app listens on `127.0.0.1` only, so it is reachable from this computer and nothing else.
 
 ```bash
 npm install
@@ -67,13 +67,14 @@ npm run typecheck
 npm run build && npm start
 ```
 
-Stack: Next.js 16 (App Router, server actions), React 19, TypeScript, Tailwind CSS 4, SQLite via better-sqlite3, Recharts, Plaid.
+Stack: Next.js 16 (App Router, server actions), React 19, TypeScript, Tailwind CSS 4, SQLite via Node's built-in `node:sqlite`, Recharts, Plaid.
 
 ```
 src/
   app/                 pages and server actions (actions.ts)
   components/          UI: charts, transaction drawer, reimbursements board...
   lib/
+    sqlite.ts          thin wrapper over node:sqlite
     db.ts              schema and views (txn_view computes "your share" of every expense)
     queries.ts         read-side analytics
     reimbursement-logic.ts  matching and status rules (pure, tested)
