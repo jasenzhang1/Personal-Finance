@@ -33,7 +33,7 @@ export default async function TransactionsPage({ searchParams }: { searchParams:
   ]);
   return (
     <>
-      <PageHeader title="Expenses & Revenue" subtitle="Click a row to add a note, split it with friends, or make a rule. Change a tag right in the table." />
+      <PageHeader title="Expenses & Revenue" subtitle="Click an item, place or tag to change it right in the table. Click anywhere else on a row to split it with friends, link a payback or make a rule." />
       <TransactionsView
         txns={txns}
         categories={categories}

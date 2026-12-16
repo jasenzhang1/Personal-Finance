@@ -56,6 +56,8 @@ export interface Category {
   group_name: string;
   icon: string;
   kind: string;
+  /** The section's chosen color (see tagColors.ts), or null for the default. */
+  color?: string | null;
 }
 
 /** Liabilities are stored as positive balances owed. */
@@ -276,7 +278,9 @@ export async function listTransactions(f: TxnFilter = {}): Promise<Txn[]> {
 
 export async function getCategories(): Promise<Category[]> {
   await connection();
-  return getDb().prepare("SELECT * FROM categories ORDER BY sort").all() as Category[];
+  return getDb()
+    .prepare("SELECT c.*, g.color FROM categories c LEFT JOIN group_colors g ON g.name = c.group_name ORDER BY c.sort")
+    .all() as Category[];
 }
 
 /* ---------------------------------------------------------------- reimbursements */
@@ -540,8 +544,8 @@ export async function getTagsWithUsage(): Promise<TagWithUsage[]> {
   await connection();
   return getDb()
     .prepare(
-      `SELECT c.*, (SELECT COUNT(*) FROM transactions t WHERE t.category_id = c.id) AS txn_count
-       FROM categories c ORDER BY c.sort, c.id`,
+      `SELECT c.*, g.color, (SELECT COUNT(*) FROM transactions t WHERE t.category_id = c.id) AS txn_count
+       FROM categories c LEFT JOIN group_colors g ON g.name = c.group_name ORDER BY c.sort, c.id`,
     )
     .all() as TagWithUsage[];
 }

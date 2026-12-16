@@ -135,3 +135,20 @@ textarea {
   background: var(--surface);
   color: var(--ink);
 }
+
+/* Tag chips, colored by section (see src/lib/tagColors.ts): light fill + dark text, flipped in dark mode. */
+.tag-chip {
+  background: var(--chip-light);
+  color: var(--chip-dark);
+  border-color: transparent;
+}
+[data-theme="dark"] .tag-chip {
+  background: var(--chip-dark);
+  color: var(--chip-light);
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .tag-chip {
+    background: var(--chip-dark);
+    color: var(--chip-light);
+  }
+}

@@ -12,7 +12,12 @@ export interface ParsedRow {
   externalId?: string;
   notes?: string;
   counterparty?: string;
+  /** The statement's own columns for this line (shown under "What the bank says"). */
+  raw?: Record<string, string>;
 }
+
+const rawOf = (header: string[], r: string[]) =>
+  Object.fromEntries(header.map((h, i) => [h.trim() || `Column ${i + 1}`, (r[i] ?? "").trim()]).filter(([, v]) => v));
 
 export interface ParseResult {
   format: "venmo" | "paypal" | "generic";
@@ -139,6 +144,7 @@ export function parseStatement(text: string, opts: { flipSign?: boolean; ownerNa
         counterparty: other?.trim() || undefined,
         name: isTransfer ? "Venmo transfer" : `Venmo ${amount > 0 ? "from" : "to"} ${other?.trim() || "unknown"}`,
         notes: note || undefined,
+        raw: rawOf(header, r),
       });
     }
     return { format: "venmo", rows, skipped };
@@ -170,6 +176,7 @@ export function parseStatement(text: string, opts: { flipSign?: boolean; ownerNa
         name: r[iName]?.trim() || r[iType]?.trim() || "PayPal",
         counterparty: r[iName]?.trim() || undefined,
         notes: iSubject >= 0 ? r[iSubject]?.trim() || undefined : undefined,
+        raw: rawOf(header, r),
       });
     }
     return { format: "paypal", rows, skipped };
@@ -200,6 +207,7 @@ export function parseStatement(text: string, opts: { flipSign?: boolean; ownerNa
       amount,
       name: (r[iDesc] ?? "").trim() || "Transaction",
       externalId: iRef >= 0 && r[iRef] ? `csv-${r[iRef]}` : undefined,
+      raw: rawOf(header, r),
     });
   }
   return { format: "generic", rows, skipped };

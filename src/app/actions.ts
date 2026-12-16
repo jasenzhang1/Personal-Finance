@@ -10,6 +10,7 @@ import { matchSuggestions } from "@/lib/queries";
 import * as plaid from "@/lib/plaid";
 import { createTag, deleteTag, updateTag, type TagInput } from "@/lib/tags";
 import { createRule } from "@/lib/rules";
+import { isTagColor } from "@/lib/tagColors";
 import { linkPayback, payerName, purchaseCandidates, unlinkPayback } from "@/lib/paybacks";
 import { checkStatement, type StatementCheck } from "@/lib/audit";
 
@@ -57,6 +58,14 @@ export async function editTag(id: number, patch: { name?: string; group?: string
   } catch (e) {
     return fail(e);
   }
+}
+
+export async function setGroupColor(group: string, color: string): Promise<Result> {
+  if (!isTagColor(color)) return fail("Unknown color");
+  getDb()
+    .prepare("INSERT INTO group_colors (name, color) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET color = excluded.color")
+    .run(group.trim(), color);
+  return done();
 }
 
 export async function removeTag(id: number): Promise<Result> {
@@ -269,7 +278,15 @@ export async function importCsv(form: FormData): Promise<Result> {
     const { added, duplicates } = insertTransactions(
       db,
       accountId,
-      parsed.rows.map((r) => ({ externalId: r.externalId, date: r.date, name: r.name, merchant: r.counterparty, amount: r.amount, notes: r.notes })),
+      parsed.rows.map((r) => ({
+        externalId: r.externalId,
+        date: r.date,
+        name: r.name,
+        merchant: r.counterparty,
+        amount: r.amount,
+        notes: r.notes,
+        details: r.raw ? JSON.stringify({ statement: r.raw }) : undefined,
+      })),
     );
     const bal = form.get("balance");
     if (bal !== null && String(bal).trim() !== "") {
@@ -348,6 +365,17 @@ export async function plaidExchange(publicToken: string): Promise<Result> {
   }
 }
 
+/** Re-read history from linked banks to fill in "What the bank says" on older transactions. */
+export async function refreshBankDetails(): Promise<Result> {
+  try {
+    const r = await plaid.backfillDetails();
+    if (r.errors.length) return { ok: false, error: r.errors.join("; ") };
+    return done(`Updated details for ${r.updated} transactions.`);
+  } catch (e) {
+    return fail(e);
+  }
+}
+
 export async function syncNow(): Promise<Result> {
   try {
     const r = await plaid.syncAll();
@@ -390,4 +418,19 @@ export async function checkStatementFile(form: FormData): Promise<({ ok: true } 
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
+}
+
+/** Everything stored about one transaction from the bank, for the drawer's "What the bank says". */
+export async function getBankDetails(txnId: number): Promise<{ name: string; source: string; details: Record<string, unknown> | null }> {
+  const t = getDb()
+    .prepare("SELECT t.name, t.details, a.source FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE t.id = ?")
+    .get(txnId) as { name: string; details: string | null; source: string } | undefined;
+  if (!t) return { name: "", source: "", details: null };
+  let details: Record<string, unknown> | null = null;
+  try {
+    details = t.details ? (JSON.parse(t.details) as Record<string, unknown>) : null;
+  } catch {
+    details = null;
+  }
+  return { name: t.name, source: t.source, details };
 }

@@ -36,10 +36,13 @@ describe("parseStatement", () => {
     const csv = 'Posted Date,Reference Number,Payee,Address,Amount\n11/03/2026,2469216,"TRADER JOE\'S #022","LOS ANGELES CA",-54.12\n11/05/2026,2469217,"PAYMENT - THANK YOU","",500.00\n';
     const r = parseStatement(csv);
     expect(r.format).toBe("generic");
-    expect(r.rows).toEqual([
+    expect(r.rows).toMatchObject([
       { date: "2026-11-03", amount: -54.12, name: "TRADER JOE'S #022", externalId: "csv-2469216" },
       { date: "2026-11-05", amount: 500, name: "PAYMENT - THANK YOU", externalId: "csv-2469217" },
     ]);
+    // Every column the statement had is kept, e.g. the address, for "What the bank says".
+    expect(r.rows[0].raw).toMatchObject({ Address: "LOS ANGELES CA", "Reference Number": "2469216" });
+    expect(r.rows[1].raw).not.toHaveProperty("Address"); // empty columns are dropped
   });
 
   it("reads debit/credit columns and can flip card exports", () => {

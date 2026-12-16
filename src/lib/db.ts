@@ -50,6 +50,12 @@ CREATE TABLE IF NOT EXISTS categories (
   sort        INTEGER NOT NULL DEFAULT 0
 );
 
+-- A color per section of tags (Food, Transportation…), like the spreadsheet's chips.
+CREATE TABLE IF NOT EXISTS group_colors (
+  name   TEXT PRIMARY KEY COLLATE NOCASE,
+  color  TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS transactions (
   id           INTEGER PRIMARY KEY,
   account_id   INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -63,6 +69,7 @@ CREATE TABLE IF NOT EXISTS transactions (
   notes        TEXT,
   reviewed     INTEGER NOT NULL DEFAULT 0,
   hidden       INTEGER NOT NULL DEFAULT 0,  -- left out of every table and total (e.g. paying your own card)
+  details      TEXT,                        -- everything the bank sent (JSON): full description, address, website…
   created_at   TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_txn_date ON transactions(date);
@@ -196,6 +203,7 @@ const hasColumn = (db: Database, table: string, col: string) =>
 
 /** Brings a database made by an older version up to date. Safe to run every start. */
 function migrate(db: Database) {
+  if (!hasColumn(db, "transactions", "details")) db.exec("ALTER TABLE transactions ADD COLUMN details TEXT");
   if (!hasColumn(db, "reimbursements", "auto")) db.exec("ALTER TABLE reimbursements ADD COLUMN auto INTEGER NOT NULL DEFAULT 0");
   if (!hasColumn(db, "transactions", "hidden")) db.exec("ALTER TABLE transactions ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0");
   if (!hasColumn(db, "rules", "hide")) {

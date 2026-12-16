@@ -6,11 +6,12 @@ import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { ArrowDown, ArrowUp, ChevronRight, CornerDownRight, Search, Users, X } from "lucide-react";
 import type { Category, Claim, Txn, TxnFilter, TxnView } from "@/lib/queries";
 import { fmtDate, money, monthLabel, shiftMonth, today, ym } from "@/lib/format";
-import { setCategory } from "@/app/actions";
+import { setCategory, setMerchant, setNotes } from "@/app/actions";
 import { Amount, Badge, input, select } from "./ui";
 import { ClaimBadge, rollup } from "./ClaimStatus";
 import { TxnDrawer } from "./TxnDrawer";
 import { TagSelect } from "./Tags";
+import { InlineEdit } from "./InlineEdit";
 
 type Props = {
   txns: Txn[];
@@ -359,12 +360,16 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
                   </div>
                   <div className="flex min-w-0 items-center gap-2.5">
                     <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted text-sm">{t.icon ?? "❔"}</span>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex min-w-0 items-center gap-1.5">
                         {/* What it was for (your note) leads; with no note yet, the place stands in, dimmed. */}
-                        <span className={clsx("truncate text-sm", t.notes ? "font-medium" : "text-ink-3")} title={t.notes ?? undefined}>
-                          {t.notes || (t.merchant ?? t.name)}
-                        </span>
+                        <InlineEdit
+                          value={t.notes}
+                          placeholder={t.merchant ?? t.name}
+                          label="Item"
+                          className={t.notes ? "font-medium" : undefined}
+                          onSave={(v) => setNotes(t.id, v)}
+                        />
                         {t.pending ? <Badge>Pending</Badge> : null}
                       </div>
                       <div className="truncate text-xs text-ink-3 md:hidden">
@@ -373,8 +378,8 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
                       </div>
                     </div>
                   </div>
-                  <div className="hidden min-w-0 truncate text-sm text-ink-2 md:block" title={t.name}>
-                    {t.merchant ?? t.name}
+                  <div className="hidden min-w-0 text-ink-2 md:block">
+                    <InlineEdit value={t.merchant} placeholder={t.name} label="Where" dimWhenEmpty={false} onSave={(v) => setMerchant(t.id, v)} />
                   </div>
                   <div className="hidden min-w-0 md:block" onClick={(e) => e.stopPropagation()}>
                     <TagSelect txn={t} categories={categories} onChange={(id) => start(() => void setCategory(t.id, id))} />

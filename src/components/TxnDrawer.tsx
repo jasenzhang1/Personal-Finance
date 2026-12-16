@@ -24,6 +24,7 @@ import {
 import { Amount, Avatar, Badge, btn, input } from "./ui";
 import { ClaimBadge } from "./ClaimStatus";
 import { TagSelect } from "./Tags";
+import { BankDetails } from "./BankDetails";
 
 type Props = {
   txn: Txn;
@@ -102,6 +103,8 @@ export function TxnDrawer({ txn, categories, people, claims, allClaims, onClose 
               </div>
             </div>
           </div>
+
+          <BankDetails txnId={txn.id} />
 
           <div>
             <div className="mb-2 text-xs font-semibold tracking-wide text-ink-2 uppercase">Tag</div>

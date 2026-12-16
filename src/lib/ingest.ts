@@ -13,6 +13,8 @@ export interface IncomingTxn {
   pending?: boolean;
   notes?: string;
   category?: string; // explicit category name (wins over rules)
+  /** Everything else the source sent about it, as JSON (shown under "What the bank says"). */
+  details?: string;
 }
 
 export interface Rule {
@@ -76,8 +78,8 @@ export function insertTransactions(db: Database, accountId: number, txns: Incomi
   const rules = loadRules(db);
   const exists = db.prepare("SELECT id FROM transactions WHERE external_id = ?");
   const insert = db.prepare(
-    `INSERT INTO transactions (account_id, external_id, date, name, merchant, amount, category_id, pending, notes, hidden)
-     VALUES (@accountId, @externalId, @date, @name, @merchant, @amount, @categoryId, @pending, @notes, @hidden)`,
+    `INSERT INTO transactions (account_id, external_id, date, name, merchant, amount, category_id, pending, notes, hidden, details)
+     VALUES (@accountId, @externalId, @date, @name, @merchant, @amount, @categoryId, @pending, @notes, @hidden, @details)`,
   );
   const seen = new Map<string, number>();
   let added = 0;
@@ -108,6 +110,7 @@ export function insertTransactions(db: Database, accountId: number, txns: Incomi
         pending: t.pending ? 1 : 0,
         notes: t.notes ?? null,
         hidden: hidden ? 1 : 0,
+        details: t.details ?? null,
       });
       added++;
     }

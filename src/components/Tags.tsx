@@ -6,8 +6,53 @@ import { useEffect, useRef, useState, useTransition } from "react";
 import { Lock, Plus, Trash2, X } from "lucide-react";
 import type { Category, TagWithUsage } from "@/lib/queries";
 import { PROTECTED_CATEGORIES } from "@/lib/categories";
-import { addTag, editTag, removeTag } from "@/app/actions";
+import { addTag, editTag, removeTag, setGroupColor } from "@/app/actions";
 import { btn, input } from "./ui";
+import { chipStyle, sectionColor, TAG_COLOR_KEYS, TAG_COLORS, type TagColor } from "@/lib/tagColors";
+
+/** A tag's color comes from its section (Food, Transportation…). */
+export function colorOf(categories: Category[], id: number | null | undefined): TagColor {
+  const c = categories.find((x) => x.id === id);
+  return sectionColor(c?.group_name, c?.kind, c?.color);
+}
+
+/** A small tag chip, colored by section. */
+export function TagChip({ name, icon, color, className }: { name: string; icon?: string | null; color: TagColor; className?: string }) {
+  return (
+    <span className={clsx("tag-chip inline-flex max-w-full items-center gap-1 truncate rounded-full border px-2 py-0.5 text-xs font-medium", className)} style={chipStyle(color)}>
+      {icon && <span>{icon}</span>}
+      <span className="truncate">{name}</span>
+    </span>
+  );
+}
+
+/** Pick a section's color from the spreadsheet chip palette. */
+function SectionColorPicker({ group, kind, chosen }: { group: string; kind: string; chosen?: string | null }) {
+  const router = useRouter();
+  const [pending, start] = useTransition();
+  const current = sectionColor(group, kind, chosen);
+  return (
+    <div className="flex items-center gap-1" role="radiogroup" aria-label={`Color for ${group}`}>
+      {TAG_COLOR_KEYS.map((k) => (
+        <button
+          key={k}
+          type="button"
+          role="radio"
+          aria-checked={current === k}
+          aria-label={TAG_COLORS[k].name}
+          title={TAG_COLORS[k].name}
+          disabled={pending}
+          onClick={() => start(async () => {
+            await setGroupColor(group, k);
+            router.refresh();
+          })}
+          className={clsx("tag-chip h-5 w-5 rounded-full border", current === k ? "ring-2 ring-ink ring-offset-1 ring-offset-surface" : "hover:scale-110")}
+          style={chipStyle(k)}
+        />
+      ))}
+    </div>
+  );
+}
 
 type Kind = "expense" | "income";
 
@@ -79,7 +124,10 @@ export function TagSelect({
         onPointerDown={arm}
         onFocus={arm}
       >
-        <span className="pointer-events-none inline-flex max-w-full items-center gap-1.5 truncate rounded-full border border-line bg-surface px-2.5 py-1 text-xs font-medium hover:border-line-strong">
+        <span
+          className="tag-chip pointer-events-none inline-flex max-w-full items-center gap-1.5 truncate rounded-full border px-2.5 py-1 text-xs font-medium"
+          style={chipStyle(colorOf(categories, txn.category_id))}
+        >
           <span>{txn.icon ?? "❔"}</span>
           <span className="truncate">{txn.category ?? "Uncategorized"}</span>
         </span>
@@ -280,12 +328,21 @@ export function TagManager({ tags }: { tags: TagWithUsage[] }) {
             <span>Group</span>
             <span className="text-right">Used</span>
           </div>
-          <div className="flex flex-col gap-1.5">
-            {tags
-              .filter((t) => t.kind === l.kind)
-              .map((t) => (
-                <TagRow key={t.id} tag={t} groups={groupsOf(tags, l.kind)} />
-              ))}
+          <div className="flex flex-col gap-3">
+            {groupsOf(tags, l.kind).map((g) => {
+              const inGroup = tags.filter((t) => t.kind === l.kind && t.group_name === g);
+              return (
+                <div key={g} className="flex flex-col gap-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <TagChip name={g} color={sectionColor(g, l.kind, inGroup[0]?.color)} />
+                    <SectionColorPicker group={g} kind={l.kind} chosen={inGroup[0]?.color} />
+                  </div>
+                  {inGroup.map((t) => (
+                    <TagRow key={t.id} tag={t} groups={groupsOf(tags, l.kind)} />
+                  ))}
+                </div>
+              );
+            })}
           </div>
           <AddTagRow kind={l.kind} groups={groupsOf(tags, l.kind)} />
         </div>

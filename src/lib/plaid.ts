@@ -177,7 +177,27 @@ function toIncoming(t: PlaidTxn, peerApp = false): IncomingTxn {
     amount: -t.amount, // Plaid: positive = money out
     pending: t.pending,
     category,
+    details: plaidDetails(t),
   };
+}
+
+/** What Plaid tells us about a transaction beyond the basics, for "What the bank says". Empty fields are dropped. */
+export function plaidDetails(t: PlaidTxn): string {
+  const strip = (v: unknown): unknown => {
+    if (Array.isArray(v)) {
+      const a = v.map(strip).filter((x) => x !== undefined);
+      return a.length ? a : undefined;
+    }
+    if (v && typeof v === "object") {
+      const o = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, strip(x)]).filter(([, x]) => x !== undefined));
+      return Object.keys(o).length ? o : undefined;
+    }
+    return v === null || v === "" ? undefined : v;
+  };
+  const { account_id: _a, transaction_id: _t, category: _c, category_id: _ci, personal_finance_category_icon_url: _i, ...rest } = t as PlaidTxn & {
+    personal_finance_category_icon_url?: string;
+  };
+  return JSON.stringify(strip(rest) ?? {});
 }
 
 export async function syncItem(itemDbId: number) {
@@ -221,9 +241,14 @@ export async function syncItem(itemDbId: number) {
     // 2. Transactions (incremental via cursor)
     let cursor = item.cursor ?? undefined;
     for (let page = 0; page < 50; page++) {
-      const { data } = await plaid().transactionsSync({ access_token: accessToken, cursor, count: 500 });
+      const { data } = await plaid().transactionsSync({
+        access_token: accessToken,
+        cursor,
+        count: 500,
+        options: { include_original_description: true },
+      });
       const byAccount = new Map<number, IncomingTxn[]>();
-      const upd = db.prepare("UPDATE transactions SET date = ?, name = ?, amount = ?, pending = ? WHERE external_id = ?");
+      const upd = db.prepare("UPDATE transactions SET date = ?, name = ?, amount = ?, pending = ?, details = ? WHERE external_id = ?");
       for (const t of data.added) {
         const id = acctId(t.account_id);
         if (!id) continue;
@@ -231,7 +256,7 @@ export async function syncItem(itemDbId: number) {
         // by turning the pending row into the posted one, with the final amount (tips!).
         if (t.pending_transaction_id && carryOverPending(t.pending_transaction_id, t.transaction_id)) {
           const x = toIncoming(t);
-          upd.run(x.date, x.name, x.amount, 0, t.transaction_id);
+          upd.run(x.date, x.name, x.amount, 0, x.details ?? null, t.transaction_id);
           continue;
         }
         byAccount.set(id, [...(byAccount.get(id) ?? []), toIncoming(t, peer)]);
@@ -239,7 +264,7 @@ export async function syncItem(itemDbId: number) {
       for (const [id, txns] of byAccount) insertTransactions(db, id, txns);
       for (const t of data.modified) {
         const x = toIncoming(t);
-        upd.run(x.date, x.name, x.amount, x.pending ? 1 : 0, t.transaction_id);
+        upd.run(x.date, x.name, x.amount, x.pending ? 1 : 0, x.details ?? null, t.transaction_id);
       }
       const del = db.prepare("DELETE FROM transactions WHERE external_id = ?");
       for (const r of data.removed) if (r.transaction_id) del.run(r.transaction_id);
@@ -290,6 +315,36 @@ function carryOverPending(pendingExtId: string, postedExtId: string) {
   // Plaid also sends "removed" for the pending id, which then matches nothing.
   db.prepare("UPDATE transactions SET external_id = ?, pending = 0 WHERE id = ?").run(postedExtId, old.id);
   return true;
+}
+
+/**
+ * Fill in "What the bank says" for transactions synced before the app kept those details.
+ * Reads your full history from Plaid again but only updates details: nothing is added or retagged,
+ * and the sync position is left alone.
+ */
+export async function backfillDetails(): Promise<{ updated: number; errors: string[] }> {
+  const db = getDb();
+  const items = db.prepare("SELECT id, access_token, institution_name FROM plaid_items").all() as { id: number; access_token: string; institution_name: string | null }[];
+  const set = db.prepare("UPDATE transactions SET details = ? WHERE external_id = ?");
+  let updated = 0;
+  const errors: string[] = [];
+  for (const item of items) {
+    try {
+      const accessToken = decrypt(item.access_token);
+      let cursor: string | undefined;
+      for (let page = 0; page < 50; page++) {
+        const { data } = await plaid().transactionsSync({ access_token: accessToken, cursor, count: 500, options: { include_original_description: true } });
+        db.transaction(() => {
+          for (const t of [...data.added, ...data.modified]) updated += Number(set.run(plaidDetails(t), t.transaction_id).changes);
+        })();
+        cursor = data.next_cursor;
+        if (!data.has_more) break;
+      }
+    } catch (e) {
+      errors.push(`${item.institution_name ?? "Bank"}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  return { updated, errors };
 }
 
 export async function syncAll() {
