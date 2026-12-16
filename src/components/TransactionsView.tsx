@@ -10,7 +10,7 @@ import { setCategory, setMerchant, setNotes } from "@/app/actions";
 import { Amount, Badge, input, select } from "./ui";
 import { ClaimBadge, rollup } from "./ClaimStatus";
 import { TxnDrawer } from "./TxnDrawer";
-import { TagSelect } from "./Tags";
+import { TagSelect, tagSections } from "./Tags";
 import { InlineEdit } from "./InlineEdit";
 
 type Props = {
@@ -228,10 +228,14 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
             onChange={(e) => router.replace(params({ category: e.target.value || undefined }))}
           >
             <option value="">All tags</option>
-            {tagOptions.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.icon} {c.name}
-              </option>
+            {tagSections(tagOptions).map((s) => (
+              <optgroup key={s.key} label={s.label}>
+                {s.tags.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.icon} {c.name}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
           <select

@@ -59,27 +59,31 @@ type Kind = "expense" | "income";
 const KIND_LABEL: Record<string, string> = {
   expense: "Expense tags",
   income: "Revenue tags",
-  reimbursement: "Friend paybacks",
+  reimbursement: "Paybacks (friends, work, refunds)",
   investing: "Investing (not spending)",
   transfer: "Transfers (not spending or revenue)",
 };
 
-/** Expense tags, revenue tags, then the special ones, each list in your order. */
-function sections(categories: Category[], first: string | null) {
-  const order = [
-    "expense",
-    "income",
-    "investing",
-    "reimbursement",
-    "transfer",
-  ].sort((a, b) => (a === first ? -1 : b === first ? 1 : 0));
-  return order
-    .map((k) => ({
-      kind: k,
-      label: KIND_LABEL[k],
-      tags: categories.filter((c) => c.kind === k),
-    }))
-    .filter((s) => s.tags.length);
+/**
+ * The tag list for a dropdown, one labeled section per group (Food, Drinks, Transportation…)
+ * in your order: expense sections, then revenue, then the special tags. The kind of the
+ * current transaction comes first.
+ */
+export function tagSections(categories: Category[], first?: string | null) {
+  const order = ["expense", "income", "investing", "reimbursement", "transfer"].sort((a, b) => (a === first ? -1 : b === first ? 1 : 0));
+  const out: { key: string; label: string; tags: Category[] }[] = [];
+  for (const kind of order) {
+    const ofKind = categories.filter((c) => c.kind === kind);
+    const groups = [...new Set(ofKind.map((c) => c.group_name))];
+    for (const g of groups) {
+      const tags = ofKind.filter((c) => c.group_name === g);
+      // Expense and revenue tags are shown by section; the special kinds keep one plain heading.
+      const label =
+        kind === "expense" ? g : kind === "income" ? (groups.length > 1 ? `Revenue · ${g}` : "Revenue") : KIND_LABEL[kind];
+      out.push({ key: `${kind}:${g}`, label, tags });
+    }
+  }
+  return out;
 }
 
 /**
@@ -151,8 +155,8 @@ export function TagSelect({
               else onChange(Number(v));
             }}
           >
-            {sections(categories, txn.kind).map((s) => (
-              <optgroup key={s.kind} label={s.label}>
+            {tagSections(categories, txn.kind).map((s) => (
+              <optgroup key={s.key} label={s.label}>
                 {s.tags.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.icon} {c.name}
