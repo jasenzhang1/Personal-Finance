@@ -40,6 +40,7 @@ type Child = { txn_id: number; date: string; name: string; amount: number; perso
 const GRID = "md:grid-cols-[6.5rem_minmax(0,1.6fr)_minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_8.5rem]";
 
 type SortKey = "date" | "amount";
+const PAGE = 100;
 
 export function TransactionsView({ txns, categories, accounts, people, claims, filter }: Props) {
   const router = useRouter();
@@ -147,6 +148,19 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
     return { spent, owed, paidBack, unlinked, unlinkedCount, total, inflow, outflow };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [txns, view, childrenOf]);
+
+  // Draw the table 100 rows at a time and add more as you scroll: totals still use every row.
+  const [limit, setLimit] = useState(PAGE);
+  const sentinel = useRef<HTMLLIElement>(null);
+  useEffect(() => setLimit(PAGE), [txns, view, sort]);
+  useEffect(() => {
+    const el = sentinel.current;
+    if (!el) return;
+    const io = new IntersectionObserver((e) => e[0].isIntersecting && setLimit((n) => n + PAGE), { rootMargin: "800px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [limit, rows.length]);
+  const visibleRows = rows.length > limit ? rows.slice(0, limit) : rows;
 
   const months = Array.from({ length: 13 }, (_, i) => shiftMonth(ym(today()), -i));
   const open = txns.find((t) => t.id === openId);
@@ -306,7 +320,7 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
           </div>
         )}
         <ul>
-          {rows.map((t) => {
+          {visibleRows.map((t) => {
             const cs = claimsByTxn.get(t.id);
             const status = cs ? rollup(cs.map((c) => c.status)) : null;
             const owedLeft = cs?.reduce((s, c) => s + c.remaining, 0) ?? 0;
@@ -436,6 +450,13 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
               </li>
             );
           })}
+          {rows.length > limit && (
+            <li ref={sentinel} className="px-5 py-4 text-center text-xs text-ink-3">
+              <button onClick={() => setLimit((n) => n + PAGE)} className="hover:text-ink">
+                Showing {limit} of {rows.length}. Scroll or click for more
+              </button>
+            </li>
+          )}
         </ul>
       </div>
       {txns.length >= (filter.limit ?? 1000) && (

@@ -21,9 +21,19 @@ const KIND_LABEL: Record<string, string> = {
 
 /** Expense tags, revenue tags, then the special ones, each list in your order. */
 function sections(categories: Category[], first: string | null) {
-  const order = ["expense", "income", "investing", "reimbursement", "transfer"].sort((a, b) => (a === first ? -1 : b === first ? 1 : 0));
+  const order = [
+    "expense",
+    "income",
+    "investing",
+    "reimbursement",
+    "transfer",
+  ].sort((a, b) => (a === first ? -1 : b === first ? 1 : 0));
   return order
-    .map((k) => ({ kind: k, label: KIND_LABEL[k], tags: categories.filter((c) => c.kind === k) }))
+    .map((k) => ({
+      kind: k,
+      label: KIND_LABEL[k],
+      tags: categories.filter((c) => c.kind === k),
+    }))
     .filter((s) => s.tags.length);
 }
 
@@ -37,47 +47,94 @@ export function TagSelect({
   onChange,
   className,
 }: {
-  txn: { id: number; category_id: number | null; icon: string | null; category: string | null; kind: string | null; amount: number };
+  txn: {
+    id: number;
+    category_id: number | null;
+    icon: string | null;
+    category: string | null;
+    kind: string | null;
+    amount: number;
+  };
   categories: Category[];
   onChange: (id: number) => void;
   className?: string;
 }) {
   const [creating, setCreating] = useState<Kind | null>(null);
-  const defaultKind: Kind = txn.kind === "income" || (txn.kind !== "expense" && txn.amount > 0) ? "income" : "expense";
+  // The real dropdown (40-odd options) is only built when you reach for it: a table of
+  // a thousand rows would otherwise carry tens of thousands of hidden options.
+  const [armed, setArmed] = useState(false);
+  const arm = () => setArmed(true);
+  const defaultKind: Kind =
+    txn.kind === "income" || (txn.kind !== "expense" && txn.amount > 0)
+      ? "income"
+      : "expense";
   return (
     <>
-      <label className={clsx("relative inline-flex max-w-full items-center", className)}>
+      <label
+        className={clsx(
+          "relative inline-flex max-w-full items-center",
+          className,
+        )}
+        onPointerEnter={arm}
+        onPointerDown={arm}
+        onFocus={arm}
+      >
         <span className="pointer-events-none inline-flex max-w-full items-center gap-1.5 truncate rounded-full border border-line bg-surface px-2.5 py-1 text-xs font-medium hover:border-line-strong">
           <span>{txn.icon ?? "❔"}</span>
           <span className="truncate">{txn.category ?? "Uncategorized"}</span>
         </span>
-        <select
-          aria-label="Change tag"
-          className="absolute inset-0 cursor-pointer opacity-0"
-          value={txn.category_id ?? ""}
-          onChange={(e) => {
-            const v = e.target.value;
-            if (v === "new-expense") setCreating("expense");
-            else if (v === "new-income") setCreating("income");
-            else onChange(Number(v));
-          }}
-        >
-          {sections(categories, txn.kind).map((s) => (
-            <optgroup key={s.kind} label={s.label}>
-              {s.tags.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.icon} {c.name}
-                </option>
-              ))}
+        {!armed ? (
+          <button
+            type="button"
+            aria-label="Change tag"
+            className="absolute inset-0 cursor-pointer opacity-0"
+            onFocus={arm}
+            onClick={arm}
+          />
+        ) : (
+          <select
+            aria-label="Change tag"
+            className="absolute inset-0 cursor-pointer opacity-0"
+            value={txn.category_id ?? ""}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === "new-expense") setCreating("expense");
+              else if (v === "new-income") setCreating("income");
+              else onChange(Number(v));
+            }}
+          >
+            {sections(categories, txn.kind).map((s) => (
+              <optgroup key={s.kind} label={s.label}>
+                {s.tags.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.icon} {c.name}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+            <optgroup label="Make a new tag">
+              <option
+                value={defaultKind === "expense" ? "new-expense" : "new-income"}
+              >
+                + New {defaultKind === "expense" ? "expense" : "revenue"} tag…
+              </option>
+              <option
+                value={defaultKind === "expense" ? "new-income" : "new-expense"}
+              >
+                + New {defaultKind === "expense" ? "revenue" : "expense"} tag…
+              </option>
             </optgroup>
-          ))}
-          <optgroup label="Make a new tag">
-            <option value={defaultKind === "expense" ? "new-expense" : "new-income"}>+ New {defaultKind === "expense" ? "expense" : "revenue"} tag…</option>
-            <option value={defaultKind === "expense" ? "new-income" : "new-expense"}>+ New {defaultKind === "expense" ? "revenue" : "expense"} tag…</option>
-          </optgroup>
-        </select>
+          </select>
+        )}
       </label>
-      {creating && <NewTagDialog kind={creating} categories={categories} txnId={txn.id} onClose={() => setCreating(null)} />}
+      {creating && (
+        <NewTagDialog
+          kind={creating}
+          categories={categories}
+          txnId={txn.id}
+          onClose={() => setCreating(null)}
+        />
+      )}
     </>
   );
 }
@@ -105,10 +162,17 @@ export function NewTagDialog({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
-  const groups = [...new Set(categories.filter((c) => c.kind === kind).map((c) => c.group_name))];
+  const groups = [
+    ...new Set(
+      categories.filter((c) => c.kind === kind).map((c) => c.group_name),
+    ),
+  ];
   const word = kind === "expense" ? "expense" : "revenue";
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
+      onClick={onClose}
+    >
       <form
         className="w-full max-w-sm rounded-2xl border border-line bg-surface p-5 shadow-xl"
         onClick={(e) => e.stopPropagation()}
@@ -124,23 +188,52 @@ export function NewTagDialog({
       >
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-[15px] font-semibold">New {word} tag</h2>
-          <button type="button" className={btn.ghost} onClick={onClose} aria-label="Close">
+          <button
+            type="button"
+            className={btn.ghost}
+            onClick={onClose}
+            aria-label="Close"
+          >
             <X size={16} />
           </button>
         </div>
         <div className="grid grid-cols-[4rem_1fr] gap-2">
           <label className="text-xs text-ink-2">
             Icon
-            <input value={f.icon} onChange={(e) => setF({ ...f, icon: e.target.value })} placeholder={kind === "expense" ? "🏷️" : "💰"} className={clsx(input, "mt-1 text-center")} maxLength={4} />
+            <input
+              value={f.icon}
+              onChange={(e) => setF({ ...f, icon: e.target.value })}
+              placeholder={kind === "expense" ? "🏷️" : "💰"}
+              className={clsx(input, "mt-1 text-center")}
+              maxLength={4}
+            />
           </label>
           <label className="text-xs text-ink-2">
             Name
-            <input ref={ref} required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder={kind === "expense" ? "e.g. Desserts" : "e.g. Tutoring"} className={clsx(input, "mt-1")} />
+            <input
+              ref={ref}
+              required
+              value={f.name}
+              onChange={(e) => setF({ ...f, name: e.target.value })}
+              placeholder={
+                kind === "expense" ? "e.g. Desserts" : "e.g. Tutoring"
+              }
+              className={clsx(input, "mt-1")}
+            />
           </label>
         </div>
         <label className="mt-3 block text-xs text-ink-2">
-          Group <span className="text-ink-3">(optional: tags in a group get a subtotal, like Food + Groceries)</span>
-          <input list={`groups-${kind}`} value={f.group} onChange={(e) => setF({ ...f, group: e.target.value })} placeholder="Stands on its own" className={clsx(input, "mt-1")} />
+          Group{" "}
+          <span className="text-ink-3">
+            (optional: tags in a group get a subtotal, like Food + Groceries)
+          </span>
+          <input
+            list={`groups-${kind}`}
+            value={f.group}
+            onChange={(e) => setF({ ...f, group: e.target.value })}
+            placeholder="Stands on its own"
+            className={clsx(input, "mt-1")}
+          />
           <datalist id={`groups-${kind}`}>
             {groups.map((g) => (
               <option key={g} value={g} />
@@ -166,9 +259,15 @@ export function NewTagDialog({
 export function TagManager({ tags }: { tags: TagWithUsage[] }) {
   const lists: { kind: Kind; title: string; sub: string }[] = [
     { kind: "expense", title: "Expense tags", sub: "Where your money goes." },
-    { kind: "income", title: "Revenue tags", sub: "Where your money comes from." },
+    {
+      kind: "income",
+      title: "Revenue tags",
+      sub: "Where your money comes from.",
+    },
   ];
-  const special = tags.filter((t) => t.kind !== "expense" && t.kind !== "income");
+  const special = tags.filter(
+    (t) => t.kind !== "expense" && t.kind !== "income",
+  );
   return (
     <div className="grid gap-5 lg:grid-cols-2">
       {lists.map((l) => (
@@ -193,27 +292,38 @@ export function TagManager({ tags }: { tags: TagWithUsage[] }) {
       ))}
       {special.length > 0 && (
         <p className="text-xs text-ink-3 lg:col-span-2">
-          Also built in: {special.map((t) => `${t.icon} ${t.name}`).join(", ")}. Use these for money moving between your own accounts, money you invest,
-          and friends paying you back, so none of it counts as spending or revenue.
+          Also built in: {special.map((t) => `${t.icon} ${t.name}`).join(", ")}.
+          Use these for money moving between your own accounts, money you
+          invest, and friends paying you back, so none of it counts as spending
+          or revenue.
         </p>
       )}
     </div>
   );
 }
 
-const groupsOf = (tags: TagWithUsage[], kind: Kind) => [...new Set(tags.filter((t) => t.kind === kind).map((t) => t.group_name))];
+const groupsOf = (tags: TagWithUsage[], kind: Kind) => [
+  ...new Set(tags.filter((t) => t.kind === kind).map((t) => t.group_name)),
+];
 
 function TagRow({ tag, groups }: { tag: TagWithUsage; groups: string[] }) {
   const router = useRouter();
   const [pending, start] = useTransition();
-  const [f, setF] = useState({ icon: tag.icon, name: tag.name, group: tag.group_name });
+  const [f, setF] = useState({
+    icon: tag.icon,
+    name: tag.name,
+    group: tag.group_name,
+  });
   const [msg, setMsg] = useState<string | null>(null);
   const locked = PROTECTED_CATEGORIES.includes(tag.name);
-  const dirty = f.icon !== tag.icon || f.name !== tag.name || f.group !== tag.group_name;
-  const run = (fn: () => Promise<{ ok: boolean; message?: string; error?: string }>) =>
+  const dirty =
+    f.icon !== tag.icon || f.name !== tag.name || f.group !== tag.group_name;
+  const run = (
+    fn: () => Promise<{ ok: boolean; message?: string; error?: string }>,
+  ) =>
     start(async () => {
       const r = await fn();
-      setMsg(r.ok ? null : r.error ?? "Error");
+      setMsg(r.ok ? null : (r.error ?? "Error"));
       router.refresh();
     });
   return (
@@ -224,7 +334,13 @@ function TagRow({ tag, groups }: { tag: TagWithUsage; groups: string[] }) {
         run(() => editTag(tag.id, f));
       }}
     >
-      <input aria-label="Icon" value={f.icon} onChange={(e) => setF({ ...f, icon: e.target.value })} className={clsx(input, "px-1 text-center")} maxLength={4} />
+      <input
+        aria-label="Icon"
+        value={f.icon}
+        onChange={(e) => setF({ ...f, icon: e.target.value })}
+        className={clsx(input, "px-1 text-center")}
+        maxLength={4}
+      />
       <div className="relative">
         <input
           aria-label="Tag name"
@@ -234,9 +350,20 @@ function TagRow({ tag, groups }: { tag: TagWithUsage; groups: string[] }) {
           onChange={(e) => setF({ ...f, name: e.target.value })}
           className={clsx(input, locked && "pr-7 text-ink-2")}
         />
-        {locked && <Lock size={12} className="absolute top-1/2 right-2.5 -translate-y-1/2 text-ink-3" />}
+        {locked && (
+          <Lock
+            size={12}
+            className="absolute top-1/2 right-2.5 -translate-y-1/2 text-ink-3"
+          />
+        )}
       </div>
-      <input aria-label="Group" list={`tag-groups-${tag.kind}`} value={f.group} onChange={(e) => setF({ ...f, group: e.target.value })} className={input} />
+      <input
+        aria-label="Group"
+        list={`tag-groups-${tag.kind}`}
+        value={f.group}
+        onChange={(e) => setF({ ...f, group: e.target.value })}
+        className={input}
+      />
       <datalist id={`tag-groups-${tag.kind}`}>
         {groups.map((g) => (
           <option key={g} value={g} />
@@ -244,12 +371,18 @@ function TagRow({ tag, groups }: { tag: TagWithUsage; groups: string[] }) {
       </datalist>
       <div className="flex items-center justify-end gap-1">
         {dirty ? (
-          <button className={clsx(btn.primary, "px-2.5 py-1.5 text-xs")} disabled={pending}>
+          <button
+            className={clsx(btn.primary, "px-2.5 py-1.5 text-xs")}
+            disabled={pending}
+          >
             Save
           </button>
         ) : (
           <>
-            <span className="tabular text-xs text-ink-3" title={`${tag.txn_count} transactions`}>
+            <span
+              className="tabular text-xs text-ink-3"
+              title={`${tag.txn_count} transactions`}
+            >
               {tag.txn_count}
             </span>
             {!locked && (
@@ -259,9 +392,13 @@ function TagRow({ tag, groups }: { tag: TagWithUsage; groups: string[] }) {
                 disabled={pending}
                 aria-label={`Delete ${tag.name}`}
                 onClick={() => {
-                  const fallback = tag.kind === "income" ? "Other Income" : "Uncategorized";
-                  const what = tag.txn_count ? ` Its ${tag.txn_count} transaction${tag.txn_count === 1 ? "" : "s"} will move to ${fallback}.` : "";
-                  if (confirm(`Delete the tag "${tag.name}"?${what}`)) run(() => removeTag(tag.id));
+                  const fallback =
+                    tag.kind === "income" ? "Other Income" : "Uncategorized";
+                  const what = tag.txn_count
+                    ? ` Its ${tag.txn_count} transaction${tag.txn_count === 1 ? "" : "s"} will move to ${fallback}.`
+                    : "";
+                  if (confirm(`Delete the tag "${tag.name}"?${what}`))
+                    run(() => removeTag(tag.id));
                 }}
               >
                 <Trash2 size={14} />
@@ -293,10 +430,34 @@ function AddTagRow({ kind, groups }: { kind: Kind; groups: string[] }) {
         });
       }}
     >
-      <input aria-label="New tag icon" value={f.icon} onChange={(e) => setF({ ...f, icon: e.target.value })} placeholder={kind === "expense" ? "🏷️" : "💰"} className={clsx(input, "px-1 text-center")} maxLength={4} />
-      <input aria-label="New tag name" required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder={`New ${kind === "expense" ? "expense" : "revenue"} tag`} className={input} />
-      <input aria-label="New tag group" list={`tag-groups-${kind}`} value={f.group} onChange={(e) => setF({ ...f, group: e.target.value })} placeholder="Group (optional)" className={input} />
-      <button className={clsx(btn.secondary, "px-2 py-1.5 text-xs")} disabled={pending}>
+      <input
+        aria-label="New tag icon"
+        value={f.icon}
+        onChange={(e) => setF({ ...f, icon: e.target.value })}
+        placeholder={kind === "expense" ? "🏷️" : "💰"}
+        className={clsx(input, "px-1 text-center")}
+        maxLength={4}
+      />
+      <input
+        aria-label="New tag name"
+        required
+        value={f.name}
+        onChange={(e) => setF({ ...f, name: e.target.value })}
+        placeholder={`New ${kind === "expense" ? "expense" : "revenue"} tag`}
+        className={input}
+      />
+      <input
+        aria-label="New tag group"
+        list={`tag-groups-${kind}`}
+        value={f.group}
+        onChange={(e) => setF({ ...f, group: e.target.value })}
+        placeholder="Group (optional)"
+        className={input}
+      />
+      <button
+        className={clsx(btn.secondary, "px-2 py-1.5 text-xs")}
+        disabled={pending}
+      >
         <Plus size={13} /> Add
       </button>
       {msg && <p className="col-span-4 text-xs text-bad-ink">{msg}</p>}

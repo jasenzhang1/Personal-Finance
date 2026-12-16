@@ -5,11 +5,13 @@
 1. Open a terminal in this folder (in VS Code: **Terminal → New Terminal**).
 2. Run:
    ```bash
-   npm run dev
+   npm run app
    ```
-3. Go to **http://localhost:3000** in your browser.
+3. When it says **Ready**, go to **http://localhost:3000** in your browser.
 
 Keep the terminal open while you use the app. Press **Ctrl + C** in it to stop.
+
+`npm run app` prepares a fast version of the app first (about half a minute), then starts it. `npm run dev` also works and picks up code changes instantly, but every page is much slower: use it only when changing the code. Only one can run at a time.
 
 > If it says a command or module is missing (after a fresh clone, or after pulling changes), run `npm install` once and try again. First time on a new computer? See [Getting started](#getting-started).
 
@@ -24,7 +26,8 @@ Your data lives in a SQLite file on your own machine. Nothing is sent anywhere e
 | Page | What it does |
 |---|---|
 | **Dashboard** | Net worth and its 90-day trend, this month's money in and out (vs. the same point last month), spending pace, who owes you, top categories, recent transactions, upcoming bills. |
-| **Expenses & Revenue** | Separate Expenses and Revenue tables (plus Transfers & paybacks, and Everything), each with its own Date column. Search and filter, change a tag inline, or open a row to rename the place, add notes, create a rule, or **split it with friends**. |
+| **Expenses & Revenue** | Separate Expenses and Revenue tables (plus Transfers & investing, Everything and Hidden), each with its own Date column. Friend paybacks, work reimbursements and store refunds sit in Expenses as money back: link one to its purchase and it folds under it (click the arrow to expand). Search and filter, change a tag inline, or open a row to rename the place, add notes, create a rule, or **split it with friends**. |
+| **Check everything** | Sorts every transaction into exactly one bucket, lists what still needs you (no tag, paybacks not linked, catch-all income), finds stretches where a bank feed is missing, transfers with one side missing and possible duplicates, and checks a downloaded statement line by line against the app. |
 | **Monthly Summary** | A column per tag for the month, each stacked from its purchases (oldest at the bottom, newest on top). Hover a block to see the purchase; click a column to see which places cost the most and every purchase in date order. Below it, a spreadsheet-style grid of each tag's total for every month of the year, with group subtotals. |
 | **Cash flow** | Income vs. spending for 12 months, spending by category group, income sources, top merchants. Month or trailing-12-month view. |
 | **Reimbursements** | Owed-to-you totals, a per-person balance with a one-click reminder message and a pre-filled Venmo request, every split with its status (*Outstanding*, *Partially paid*, *Paid back*, *Forgiven*), and a **match review queue** that pairs incoming payments with what they pay back. |
