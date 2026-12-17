@@ -296,7 +296,9 @@ export interface Claim {
   received: number;
   remaining: number;
   note: string | null;
-  stored_status: "open" | "settled" | "forgiven";
+  /** What was owed before you closed it and kept the rest as your share; null if never closed that way. */
+  full_amount: number | null;
+    stored_status: "open" | "settled" | "forgiven";
   status: ClaimStatus;
   created_at: string;
   closed_at: string | null;

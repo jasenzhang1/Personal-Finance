@@ -6,9 +6,10 @@ import { useEffect, useMemo, useState, useTransition } from "react";
 import { Eye, EyeOff, Plus, Trash2, X } from "lucide-react";
 import type { Category, Claim, Txn } from "@/lib/queries";
 import { fmtDate, money } from "@/lib/format";
-import { splitEvenly } from "@/lib/reimbursement-logic";
+import { SOMEONE, splitEvenly } from "@/lib/reimbursement-logic";
 import type { PurchaseCandidate } from "@/lib/paybacks";
 import {
+  closeReimbursement,
   deleteClaim,
   findPurchases,
   linkPaymentToPurchase,
@@ -306,9 +307,13 @@ function ClaimRow({ c, run }: { c: Claim; run: Runner }) {
       <div className="flex items-center gap-2.5">
         <Avatar name={c.person} size={26} />
         <div className="min-w-0 flex-1">
-          <div className="text-sm font-medium">{c.person}</div>
+          <div className="text-sm font-medium">{c.person === SOMEONE && c.payments.length ? "Shared" : c.person}</div>
           <div className="text-xs text-ink-3">
-            {c.received > 0 ? `${money(c.received)} of ${money(c.amount)} back` : `owes ${money(c.amount)}`}
+            {c.full_amount != null
+              ? `${money(c.amount)} of ${money(c.full_amount)} back · ${money(c.full_amount - c.amount)} is your share`
+              : c.received > 0
+                ? `${money(c.received)} of ${money(c.amount)} back`
+                : `owes ${money(c.amount)}`}
           </div>
         </div>
         <ClaimBadge status={c.status} />
@@ -328,6 +333,11 @@ function ClaimRow({ c, run }: { c: Claim; run: Runner }) {
       <div className="mt-2 flex flex-wrap gap-1 text-xs">
         {(c.status === "outstanding" || c.status === "partial") && (
           <>
+            {c.received > 0 && (
+              <button className={clsx(btn.secondary, "px-2.5 py-1.5 text-xs")} onClick={() => run(() => closeReimbursement(c.id))}>
+                Close: the {money(c.remaining)} left is my share
+              </button>
+            )}
             <button className={btn.ghost} onClick={() => run(() => setClaimStatus(c.id, "settled"))}>
               Mark paid (cash / other)
             </button>

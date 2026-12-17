@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createDb } from "../db";
 import { insertTransactions } from "../ingest";
-import { linkPayback, looksLikePayback, nameClaimPayer, payerName, purchaseCandidates, rankPurchases, SOMEONE, unlinkPayback } from "../paybacks";
+import { closeClaim, linkPayback, looksLikePayback, nameClaimPayer, payerName, purchaseCandidates, rankPurchases, reopenClaim, SOMEONE, unlinkPayback } from "../paybacks";
 
 function setup() {
   const db = createDb();
@@ -119,5 +119,83 @@ describe("linking a payback to its purchase", () => {
       "Jo Park",
     );
     expect(ranked.map((r) => r.id).slice(0, 2)).toEqual([3, 2]);
+  });
+});
+
+describe("closing a reimbursement and keeping the rest as your share", () => {
+  function dinner() {
+    const { db, card, venmo } = setup();
+    insertTransactions(db, card, [{ externalId: "dinner", date: "2026-05-01", name: "HARBOR GRILL", amount: -200 }]);
+    insertTransactions(db, venmo, [
+      { externalId: "a", date: "2026-05-02", name: 'Jo Park "dinner"', amount: 80 },
+      { externalId: "b", date: "2026-05-03", name: 'Sam Rivera "dinner"', amount: 80 },
+    ]);
+    const someone = (db.prepare("INSERT INTO people (name) VALUES (?) RETURNING id").get(SOMEONE) as { id: number }).id;
+    const claim = (db.prepare("INSERT INTO reimbursements (expense_txn_id, person_id, amount) VALUES (?, ?, 200) RETURNING id").get(txn(db, "dinner").id, someone) as { id: number }).id;
+    linkPayback(db, txn(db, "a").id, txn(db, "dinner").id, "Jo Park");
+    linkPayback(db, txn(db, "b").id, txn(db, "dinner").id, "Sam Rivera");
+    return { db, claim };
+  }
+  const row = (db: ReturnType<typeof createDb>, id: number) =>
+    db.prepare("SELECT amount, full_amount, status FROM reimbursements WHERE id = ?").get(id);
+
+  it("shrinks what's owed to what came back, so the rest counts as your spending", () => {
+    const { db, claim } = dinner();
+    expect(txn(db, "dinner").owed).toBe(200);
+    expect(closeClaim(db, claim)).toEqual({ received: 160, kept: 40 });
+    expect(row(db, claim)).toEqual({ amount: 160, full_amount: 200, status: "settled" });
+    expect(txn(db, "dinner").owed).toBe(160);
+  });
+
+  it("reopens with the original amount, by hand or when a payment is unlinked", () => {
+    const { db, claim } = dinner();
+    closeClaim(db, claim);
+    reopenClaim(db, claim);
+    expect(row(db, claim)).toEqual({ amount: 200, full_amount: null, status: "open" });
+
+    closeClaim(db, claim);
+    unlinkPayback(db, claim, txn(db, "b").id);
+    expect(row(db, claim)).toEqual({ amount: 200, full_amount: null, status: "open" });
+    expect(txn(db, "dinner").owed).toBe(200);
+  });
+
+  it("forgives a claim nothing came back for", () => {
+    const { db, card } = setup();
+    insertTransactions(db, card, [{ externalId: "x", date: "2026-05-01", name: "SHOP", amount: -50 }]);
+    const jo = (db.prepare("INSERT INTO people (name) VALUES ('Jo Park') RETURNING id").get() as { id: number }).id;
+    const claim = (db.prepare("INSERT INTO reimbursements (expense_txn_id, person_id, amount) VALUES (?, ?, 50) RETURNING id").get(txn(db, "x").id, jo) as { id: number }).id;
+    expect(closeClaim(db, claim)).toEqual({ received: 0, kept: 50 });
+    expect(row(db, claim)).toEqual({ amount: 50, full_amount: null, status: "forgiven" });
+  });
+});
+
+describe("a shared purchase several friends pay back", () => {
+  it("stays open to everyone until it's covered, keeping each payment", () => {
+    const { db, card, venmo } = setup();
+    insertTransactions(db, card, [{ externalId: "dinner", date: "2026-05-01", name: "HARBOR GRILL", amount: -120 }]);
+    insertTransactions(db, venmo, [
+      { externalId: "a", date: "2026-05-02", name: 'Jo Park "dinner"', amount: 40 },
+      { externalId: "b", date: "2026-05-03", name: 'Sam Rivera "dinner"', amount: 40 },
+    ]);
+    const someone = (db.prepare("INSERT INTO people (name) VALUES (?) RETURNING id").get(SOMEONE) as { id: number }).id;
+    const claim = (db.prepare("INSERT INTO reimbursements (expense_txn_id, person_id, amount) VALUES (?, ?, 120) RETURNING id").get(txn(db, "dinner").id, someone) as { id: number }).id;
+    expect(linkPayback(db, txn(db, "a").id, txn(db, "dinner").id, "Jo Park")).toBe(40);
+    expect(linkPayback(db, txn(db, "b").id, txn(db, "dinner").id, "Sam Rivera")).toBe(40);
+    const name = () => (db.prepare("SELECT p.name FROM reimbursements r JOIN people p ON p.id = r.person_id WHERE r.id = ?").get(claim) as { name: string }).name;
+    expect(name()).toBe(SOMEONE);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM reimbursements").get()).toEqual({ n: 1 });
+    expect(closeClaim(db, claim)).toEqual({ received: 80, kept: 40 });
+    expect(name()).toBe(SOMEONE); // two people paid: no single name
+  });
+
+  it("takes the payer's name when one person paid and you close it", () => {
+    const { db, card, venmo } = setup();
+    insertTransactions(db, card, [{ externalId: "dinner", date: "2026-05-01", name: "HARBOR GRILL", amount: -100 }]);
+    insertTransactions(db, venmo, [{ externalId: "a", date: "2026-05-02", name: 'Jo Park "dinner"', amount: 70 }]);
+    const someone = (db.prepare("INSERT INTO people (name) VALUES (?) RETURNING id").get(SOMEONE) as { id: number }).id;
+    const claim = (db.prepare("INSERT INTO reimbursements (expense_txn_id, person_id, amount) VALUES (?, ?, 100) RETURNING id").get(txn(db, "dinner").id, someone) as { id: number }).id;
+    linkPayback(db, txn(db, "a").id, txn(db, "dinner").id, "Jo Park");
+    closeClaim(db, claim);
+    expect(db.prepare("SELECT p.name, r.amount FROM reimbursements r JOIN people p ON p.id = r.person_id WHERE r.id = ?").get(claim)).toEqual({ name: "Jo Park", amount: 70 });
   });
 });

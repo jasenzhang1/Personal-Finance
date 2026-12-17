@@ -151,9 +151,16 @@ function fillableClaims(db: Database, purchaseId: number, payer: string) {
     .all(purchaseId, payer, SOMEONE, payer) as { id: number; person: string; left: number }[];
 }
 
-/** A claim flagged before you knew who owes it now belongs to whoever paid it back. */
+/**
+ * A claim flagged before you knew who owes it now belongs to whoever paid it back, once one payment
+ * covers all of it. Part of it paid (a group dinner several friends chip in for) keeps it open to everyone.
+ */
 export function nameClaimPayer(db: Database, claimId: number, payer: string) {
   if (!payer.trim()) return;
+  const c = db
+    .prepare("SELECT amount, received, (SELECT COUNT(*) FROM reimbursement_matches WHERE reimbursement_id = claim_view.id) AS n FROM claim_view WHERE id = ?")
+    .get(claimId) as { amount: number; received: number; n: number } | undefined;
+  if (!c || c.n !== 1 || c.received < c.amount - 0.005) return;
   db.prepare(`UPDATE reimbursements SET person_id = ? WHERE id = ? AND person_id = (SELECT id FROM people WHERE name = ?)`).run(
     personId(db, payer),
     claimId,
@@ -219,8 +226,46 @@ export function linkPayback(db: Database, paymentId: number, purchaseId: number,
 export function unlinkPayback(db: Database, claimId: number, paymentId: number) {
   db.transaction(() => {
     db.prepare("DELETE FROM reimbursement_matches WHERE reimbursement_id = ? AND payment_txn_id = ?").run(claimId, paymentId);
+    // A claim closed at what came back is open again once part of that money is taken away.
+    db.prepare(
+      "UPDATE reimbursements SET amount = full_amount, full_amount = NULL, status = 'open', closed_at = NULL WHERE id = ? AND full_amount IS NOT NULL",
+    ).run(claimId);
     db.prepare(
       "DELETE FROM reimbursements WHERE id = ? AND auto = 1 AND NOT EXISTS (SELECT 1 FROM reimbursement_matches WHERE reimbursement_id = ?)",
     ).run(claimId, claimId);
   })();
+}
+
+/**
+ * "I've linked everything that's coming back; the rest is my share." Closes a claim at what was paid back:
+ * the amount owed shrinks to what came in (so the rest counts as your own spending) and the claim is resolved.
+ * The amount it had before is kept, so reopening puts it back. With nothing paid back, it's simply forgiven.
+ */
+export function closeClaim(db: Database, claimId: number): { received: number; kept: number } {
+  return db.transaction(() => {
+    const c = db.prepare("SELECT amount, received FROM claim_view WHERE id = ?").get(claimId) as { amount: number; received: number } | undefined;
+    if (!c) throw new Error("Reimbursement not found");
+    const received = Math.round(c.received * 100) / 100;
+    const kept = Math.round(Math.max(0, c.amount - received) * 100) / 100;
+    if (received < 0.01) {
+      db.prepare("UPDATE reimbursements SET status = 'forgiven', closed_at = datetime('now') WHERE id = ?").run(claimId);
+    } else {
+      db.prepare(
+        `UPDATE reimbursements SET full_amount = COALESCE(full_amount, amount), amount = ?, status = 'settled', closed_at = datetime('now')
+         WHERE id = ?`,
+      ).run(Math.min(received, c.amount), claimId);
+      const only = db
+        .prepare("SELECT t.name, t.merchant FROM reimbursement_matches m JOIN transactions t ON t.id = m.payment_txn_id WHERE m.reimbursement_id = ?")
+        .all(claimId) as { name: string; merchant: string | null }[];
+      if (only.length === 1) nameClaimPayer(db, claimId, payerName(only[0]));
+    }
+    return { received, kept };
+  })();
+}
+
+/** Reopen a closed, settled or forgiven claim, putting back what was owed before it was closed. */
+export function reopenClaim(db: Database, claimId: number) {
+  db.prepare(
+    "UPDATE reimbursements SET amount = COALESCE(full_amount, amount), full_amount = NULL, status = 'open', closed_at = NULL WHERE id = ?",
+  ).run(claimId);
 }

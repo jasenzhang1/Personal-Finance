@@ -8,7 +8,7 @@ import { ArrowRight, Check, ChevronDown, Copy, HelpCircle, Link2, Send, Sparkles
 import type { Claim, Txn, UnlinkedPayback } from "@/lib/queries";
 import { likelyPaysBack, SOMEONE, type MatchSuggestion } from "@/lib/reimbursement-logic";
 import { fmtDate, money } from "@/lib/format";
-import { acceptSuggestions, autoMatchAll, matchPayment, setClaimStatus, unmatchPayment } from "@/app/actions";
+import { acceptSuggestions, autoMatchAll, closeReimbursement, matchPayment, setClaimStatus, unmatchPayment } from "@/app/actions";
 import { Avatar, Badge, btn, Card, CardTitle, Empty, Progress, Stat } from "./ui";
 import { ClaimBadge } from "./ClaimStatus";
 import { PaybackTray } from "./PaybackTray";
@@ -367,7 +367,7 @@ function ClaimItem({
   const [open, setOpen] = useState(false);
   const [all, setAll] = useState(false);
   const isOpen = c.status === "outstanding" || c.status === "partial";
-  const pct = c.amount ? Math.min(1, (c.status === "resolved" ? c.amount : c.received) / c.amount) : 0;
+  const pct = c.full_amount ? c.amount / c.full_amount : c.amount ? Math.min(1, (c.status === "resolved" ? c.amount : c.received) / c.amount) : 0;
   const candidates = useMemo(() => {
     const names = (c.person === SOMEONE ? [] : [c.person, ...c.aliases.split(",")]).map((n) => n.trim().toLowerCase()).filter((n) => n.length > 2);
     return payments
@@ -423,17 +423,38 @@ function ClaimItem({
         </div>
         <div className="flex items-center gap-2 text-sm">
           <Who name={c.person} size={24} />
-          <span className={clsx("truncate", c.person === SOMEONE && "text-ink-3")}>{c.person}</span>
+          <span className={clsx("truncate", c.person === SOMEONE && !c.payments.length && "text-ink-3")}>
+            {c.person === SOMEONE && c.payments.length ? `Shared · ${c.payments.length} payment${c.payments.length === 1 ? "" : "s"}` : c.person}
+          </span>
         </div>
         <div>
           <div className="flex items-baseline justify-between text-sm">
-            <span className="tabular font-medium">{money(c.amount)}</span>
-            <span className="tabular text-xs text-ink-3">{c.status === "forgiven" ? "forgiven" : `${money(c.status === "resolved" ? c.amount : c.received)} back`}</span>
+            <span className="tabular font-medium">{money(c.full_amount ?? c.amount)}</span>
+            <span className="tabular text-xs text-ink-3">
+              {c.status === "forgiven"
+                ? "forgiven"
+                : c.full_amount != null
+                  ? `${money(c.amount)} back · ${money(c.full_amount - c.amount)} yours`
+                  : `${money(c.status === "resolved" ? c.amount : c.received)} back`}
+            </span>
           </div>
           <Progress value={pct} tone={c.status === "resolved" ? "good" : "accent"} className="mt-1.5 h-1.5" />
         </div>
         <div className="flex items-center justify-end gap-2">
           {drop?.likely && <Badge tone="info">Likely · {drop.likely}</Badge>}
+          {!drop && c.status === "partial" && (
+            <button
+              className="rounded-full border border-line px-2 py-0.5 text-[11px] font-medium text-ink-2 hover:bg-muted hover:text-ink"
+              title={`Done linking paybacks: the ${money(c.remaining)} left is your share`}
+              disabled={pending}
+              onClick={(e) => {
+                e.stopPropagation();
+                run(() => closeReimbursement(c.id));
+              }}
+            >
+              Close
+            </button>
+          )}
           <ClaimBadge status={c.status} />
           {isOpen && c.age_days > 30 && <Badge tone="bad">{c.age_days}d</Badge>}
           <ChevronDown size={16} className={clsx("text-ink-3 transition", open && "rotate-180")} />
@@ -463,9 +484,19 @@ function ClaimItem({
             ) : (
               <p className="text-sm text-ink-3">{c.stored_status === "settled" ? "Marked as paid outside the app." : "Nothing yet."}</p>
             )}
+            {c.full_amount != null && (
+              <p className="mt-2 text-xs text-ink-2">
+                Closed: {money(c.amount)} of {money(c.full_amount)} came back, the other {money(c.full_amount - c.amount)} is your share.
+              </p>
+            )}
             <div className="mt-3 flex flex-wrap gap-1 text-xs">
               {isOpen && (
                 <>
+                  {c.received > 0 && (
+                    <button className={clsx(btn.secondary, "px-2.5 py-1.5 text-xs")} disabled={pending} onClick={() => run(() => closeReimbursement(c.id))}>
+                      <Check size={13} /> Close: the {money(c.remaining)} left is my share
+                    </button>
+                  )}
                   <button className={btn.ghost} onClick={() => run(() => setClaimStatus(c.id, "settled"))}>
                     Mark paid (cash / other)
                   </button>
@@ -487,7 +518,7 @@ function ClaimItem({
           {isOpen && (
             <div>
               <div className="mb-2 text-xs font-semibold text-ink-2">
-                Link an incoming payment{c.person === SOMEONE && <span className="font-normal text-ink-3"> · whoever sent it becomes who owed it</span>}
+                Link an incoming payment{c.person === SOMEONE && <span className="font-normal text-ink-3"> · anyone can chip in; close it when you're done</span>}
               </div>
               {candidates.length ? (
                 <ul className="flex flex-col gap-1.5">

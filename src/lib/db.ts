@@ -92,6 +92,7 @@ CREATE TABLE IF NOT EXISTS reimbursements (
   note            TEXT,
   status          TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','settled','forgiven')),
   auto            INTEGER NOT NULL DEFAULT 0,  -- 1 = made by linking a payment to the purchase it pays back
+  full_amount     REAL,                        -- what was owed before you closed it and kept the rest as your share
   created_at      TEXT NOT NULL DEFAULT (datetime('now')),
   closed_at       TEXT
 );
@@ -167,7 +168,7 @@ DROP VIEW IF EXISTS txn_view;
 
 -- One row per claim with how much has come back so far.
 CREATE VIEW claim_view AS
-SELECT r.id, r.expense_txn_id, r.person_id, r.amount, r.note, r.status, r.created_at, r.closed_at,
+SELECT r.id, r.expense_txn_id, r.person_id, r.amount, r.full_amount, r.note, r.status, r.created_at, r.closed_at,
        p.name AS person, p.aliases,
        COALESCE((SELECT SUM(m.amount) FROM reimbursement_matches m WHERE m.reimbursement_id = r.id), 0) AS received
 FROM reimbursements r JOIN people p ON p.id = r.person_id;
@@ -206,6 +207,7 @@ const hasColumn = (db: Database, table: string, col: string) =>
 function migrate(db: Database) {
   if (!hasColumn(db, "transactions", "details")) db.exec("ALTER TABLE transactions ADD COLUMN details TEXT");
   if (!hasColumn(db, "reimbursements", "auto")) db.exec("ALTER TABLE reimbursements ADD COLUMN auto INTEGER NOT NULL DEFAULT 0");
+  if (!hasColumn(db, "reimbursements", "full_amount")) db.exec("ALTER TABLE reimbursements ADD COLUMN full_amount REAL");
   if (!hasColumn(db, "transactions", "hidden")) db.exec("ALTER TABLE transactions ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0");
   if (!hasColumn(db, "rules", "hide")) {
     db.exec(`ALTER TABLE rules ADD COLUMN hide INTEGER NOT NULL DEFAULT 0;

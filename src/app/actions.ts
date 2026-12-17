@@ -12,7 +12,7 @@ import * as plaid from "@/lib/plaid";
 import { createTag, deleteTag, updateTag, type TagInput } from "@/lib/tags";
 import { createRule } from "@/lib/rules";
 import { isTagColor } from "@/lib/tagColors";
-import { linkPayback, nameClaimPayer, payerName, purchaseCandidates, SOMEONE, unlinkPayback } from "@/lib/paybacks";
+import { closeClaim, linkPayback, nameClaimPayer, payerName, purchaseCandidates, reopenClaim, SOMEONE, unlinkPayback } from "@/lib/paybacks";
 import { checkStatement, type StatementCheck } from "@/lib/audit";
 
 type Result = { ok: true; message?: string } | { ok: false; error: string };
@@ -160,10 +160,24 @@ export async function flagOwed(txnId: number, person: string, amount?: number): 
 }
 
 export async function setClaimStatus(claimId: number, status: "open" | "settled" | "forgiven"): Promise<Result> {
+  if (status === "open") {
+    reopenClaim(getDb(), claimId);
+    return done();
+  }
   getDb()
     .prepare("UPDATE reimbursements SET status = ?, closed_at = CASE WHEN ? = 'open' THEN NULL ELSE datetime('now') END WHERE id = ?")
     .run(status, status, claimId);
   return done();
+}
+
+/** Done linking paybacks to this: whatever wasn't paid back is your own share. */
+export async function closeReimbursement(claimId: number): Promise<Result> {
+  try {
+    const { received, kept } = closeClaim(getDb(), claimId);
+    return done(received < 0.01 ? "Closed: all of it is your share." : `Closed: ${received.toFixed(2)} paid back${kept >= 0.01 ? `, ${kept.toFixed(2)} is your share` : ""}.`);
+  } catch (e) {
+    return fail(e);
+  }
 }
 
 export async function deleteClaim(claimId: number): Promise<Result> {
