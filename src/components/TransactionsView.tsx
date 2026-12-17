@@ -59,13 +59,18 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
     Object.entries(merged).forEach(([k, v]) => v !== undefined && v !== "" && p.set(k, String(v)));
     return `${path}?${p.toString()}`;
   };
+  // Switching table, filter or search starts fresh: nothing opens by itself in the new view.
+  const go = (patch: Record<string, string | number | undefined>) => {
+    setOpenId(undefined);
+    router.replace(params(patch));
+  };
 
   useEffect(() => {
     if (first.current) {
       first.current = false;
       return;
     }
-    const t = setTimeout(() => router.replace(params({ q })), 250);
+    const t = setTimeout(() => go({ q }), 250);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q]);
@@ -165,6 +170,14 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
 
   const months = Array.from({ length: 13 }, (_, i) => shiftMonth(ym(today()), -i));
   const open = txns.find((t) => t.id === openId);
+  // If the open transaction leaves this table (hidden or retagged from its drawer), the drawer
+  // closes for good instead of popping back up later in a table that has it.
+  const wasShown = useRef(false);
+  useEffect(() => {
+    if (open) wasShown.current = true;
+    else if (openId !== undefined && wasShown.current) setOpenId(undefined);
+    if (openId === undefined) wasShown.current = false;
+  }, [open, openId]);
   const tagOptions = categories.filter((c) => (view === "expenses" ? c.kind === "expense" : view === "revenue" ? c.kind === "income" : true));
   const toggleSort = (key: SortKey) => setSort((s) => (s.key === key ? { key, dir: s.dir === 1 ? -1 : 1 } : { key, dir: -1 }));
   const SortIcon = ({ k }: { k: SortKey }) => (sort.key === k ? sort.dir === 1 ? <ArrowUp size={12} /> : <ArrowDown size={12} /> : null);
@@ -180,7 +193,7 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
                 key={v.key}
                 role="tab"
                 aria-selected={view === v.key}
-                onClick={() => router.replace(params({ view: v.key, category: undefined }))}
+                onClick={() => go({ view: v.key, category: undefined })}
                 className={clsx("rounded-md px-3.5 py-1.5 font-medium", view === v.key ? "bg-muted text-ink" : "text-ink-2 hover:text-ink")}
               >
                 {v.label}
@@ -191,7 +204,7 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
             {CHIPS.map((c) => (
               <button
                 key={c.key}
-                onClick={() => router.replace(params({ type: filter.type === c.key ? undefined : c.key }))}
+                onClick={() => go({ type: filter.type === c.key ? undefined : c.key })}
                 className={clsx(
                   "rounded-full border px-3 py-1 text-xs font-medium",
                   filter.type === c.key ? "border-accent bg-accent-soft text-ink" : "border-line text-ink-2 hover:text-ink",
@@ -213,7 +226,7 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
               aria-label="Search transactions"
             />
           </div>
-          <select aria-label="Month" className={select} value={filter.month ?? ""} onChange={(e) => router.replace(params({ month: e.target.value || undefined }))}>
+          <select aria-label="Month" className={select} value={filter.month ?? ""} onChange={(e) => go({ month: e.target.value || undefined })}>
             <option value="">All dates</option>
             {months.map((m) => (
               <option key={m} value={m}>
@@ -225,7 +238,7 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
             aria-label="Tag"
             className={select}
             value={filter.category ?? ""}
-            onChange={(e) => router.replace(params({ category: e.target.value || undefined }))}
+            onChange={(e) => go({ category: e.target.value || undefined })}
           >
             <option value="">All tags</option>
             {tagSections(tagOptions).map((s) => (
@@ -242,7 +255,7 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
             aria-label="Account"
             className={select}
             value={filter.account ?? ""}
-            onChange={(e) => router.replace(params({ account: e.target.value || undefined }))}
+            onChange={(e) => go({ account: e.target.value || undefined })}
           >
             <option value="">All accounts</option>
             {accounts.map((a) => (
@@ -277,7 +290,7 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
                 </span>
               )}
               {totals.unlinkedCount > 0 && filter.type !== "unlinked" && (
-                <button className="text-ink-2 underline decoration-dotted underline-offset-2 hover:text-ink" onClick={() => router.replace(params({ type: "unlinked" }))}>
+                <button className="text-ink-2 underline decoration-dotted underline-offset-2 hover:text-ink" onClick={() => go({ type: "unlinked" })}>
                   {money(totals.unlinked)} in {totals.unlinkedCount} payback{totals.unlinkedCount === 1 ? "" : "s"} not linked to a purchase yet
                 </button>
               )}
