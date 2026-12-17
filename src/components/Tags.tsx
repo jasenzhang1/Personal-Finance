@@ -2,7 +2,8 @@
 
 import clsx from "clsx";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, useTransition } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useTransition } from "react";
+import { createPortal } from "react-dom";
 import { Lock, Plus, Trash2, X } from "lucide-react";
 import type { Category, TagWithUsage } from "@/lib/queries";
 import { PROTECTED_CATEGORIES } from "@/lib/categories";
@@ -86,9 +87,37 @@ export function tagSections(categories: Category[], first?: string | null) {
   return out;
 }
 
+/** Where the typed text sits in a tag's name: matches at the start of a word come first. */
+function matchAt(name: string, q: string): number {
+  if (!q) return 0;
+  const n = name.toLowerCase();
+  if (n.startsWith(q)) return 0;
+  const word = n.search(new RegExp(`\\b${q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  if (word >= 0) return word;
+  return n.indexOf(q);
+}
+
+/** The name with the typed letters in bold. */
+function Highlight({ text, q }: { text: string; q: string }) {
+  const at = q ? matchAt(text, q) : -1;
+  if (at < 0) return <>{text}</>;
+  return (
+    <>
+      {text.slice(0, at)}
+      <strong className="font-semibold text-ink">{text.slice(at, at + q.length)}</strong>
+      {text.slice(at + q.length)}
+    </>
+  );
+}
+
+type Choice =
+  | { type: "tag"; tag: Category; section: string }
+  | { type: "new"; kind: Kind };
+
 /**
- * The tag pill on each transaction. Opens a dropdown of expense tags and revenue tags,
- * with "+ New tag" at the bottom to make one on the spot.
+ * The tag pill on each transaction. Click it, type a few letters of a tag, and the best
+ * match is highlighted: Enter picks it, ↑/↓ move, Esc closes. "+ New tag" sits at the bottom
+ * to make one on the spot (named with what you typed).
  */
 export function TagSelect({
   txn,
@@ -108,80 +137,71 @@ export function TagSelect({
   onChange: (id: number) => void;
   className?: string;
 }) {
-  const [creating, setCreating] = useState<Kind | null>(null);
-  // The real dropdown (40-odd options) is only built when you reach for it: a table of
-  // a thousand rows would otherwise carry tens of thousands of hidden options.
-  const [armed, setArmed] = useState(false);
-  const arm = () => setArmed(true);
+  const [creating, setCreating] = useState<{ kind: Kind; name: string } | null>(null);
+  const [open, setOpen] = useState(false);
+  const [seed, setSeed] = useState("");
+  const btnRef = useRef<HTMLButtonElement>(null);
   const defaultKind: Kind =
     txn.kind === "income" || (txn.kind !== "expense" && txn.amount > 0)
       ? "income"
       : "expense";
   return (
     <>
-      <label
-        className={clsx(
-          "relative inline-flex max-w-full items-center",
-          className,
-        )}
-        onPointerEnter={arm}
-        onPointerDown={arm}
-        onFocus={arm}
-      >
-        <span
-          className="tag-chip pointer-events-none inline-flex max-w-full items-center gap-1.5 truncate rounded-full border px-2.5 py-1 text-xs font-medium"
+      <span className={clsx("relative inline-flex max-w-full items-center", className)}>
+        <button
+          ref={btnRef}
+          type="button"
+          aria-label="Change tag"
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          onClick={() => {
+            setSeed("");
+            setOpen((o) => !o);
+          }}
+          onKeyDown={(e) => {
+            // Enter / ↓ on the focused pill opens it; typing a letter opens it with that letter.
+            if (open) return;
+            if (e.key === "Enter" || e.key === "ArrowDown" || e.key === " ") {
+              e.preventDefault();
+              setSeed("");
+              setOpen(true);
+            } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+              e.preventDefault();
+              setSeed(e.key);
+              setOpen(true);
+            }
+          }}
+          className="tag-chip inline-flex max-w-full cursor-pointer items-center gap-1.5 truncate rounded-full border px-2.5 py-1 text-xs font-medium"
           style={chipStyle(colorOf(categories, txn.category_id))}
         >
           <span>{txn.icon ?? "❔"}</span>
           <span className="truncate">{txn.category ?? "Uncategorized"}</span>
-        </span>
-        {!armed ? (
-          <button
-            type="button"
-            aria-label="Change tag"
-            className="absolute inset-0 cursor-pointer opacity-0"
-            onFocus={arm}
-            onClick={arm}
-          />
-        ) : (
-          <select
-            aria-label="Change tag"
-            className="absolute inset-0 cursor-pointer opacity-0"
-            value={txn.category_id ?? ""}
-            onChange={(e) => {
-              const v = e.target.value;
-              if (v === "new-expense") setCreating("expense");
-              else if (v === "new-income") setCreating("income");
-              else onChange(Number(v));
-            }}
-          >
-            {tagSections(categories, txn.kind).map((s) => (
-              <optgroup key={s.key} label={s.label}>
-                {s.tags.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.icon} {c.name}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-            <optgroup label="Make a new tag">
-              <option
-                value={defaultKind === "expense" ? "new-expense" : "new-income"}
-              >
-                + New {defaultKind === "expense" ? "expense" : "revenue"} tag…
-              </option>
-              <option
-                value={defaultKind === "expense" ? "new-income" : "new-expense"}
-              >
-                + New {defaultKind === "expense" ? "revenue" : "expense"} tag…
-              </option>
-            </optgroup>
-          </select>
-        )}
-      </label>
+        </button>
+      </span>
+      {open && (
+        <TagPicker
+          anchor={btnRef}
+          initialQuery={seed}
+          categories={categories}
+          currentId={txn.category_id}
+          firstKind={txn.kind}
+          defaultKind={defaultKind}
+          onClose={() => {
+            setOpen(false);
+            btnRef.current?.focus();
+          }}
+          onPick={(c, q) => {
+            setOpen(false);
+            if (c.type === "new") setCreating({ kind: c.kind, name: q });
+            else if (c.tag.id !== txn.category_id) onChange(c.tag.id);
+            btnRef.current?.focus();
+          }}
+        />
+      )}
       {creating && (
         <NewTagDialog
-          kind={creating}
+          kind={creating.kind}
+          initialName={creating.name}
           categories={categories}
           txnId={txn.id}
           onClose={() => setCreating(null)}
@@ -191,21 +211,228 @@ export function TagSelect({
   );
 }
 
+/** The search-as-you-type tag list, floating under the pill. */
+function TagPicker({
+  anchor,
+  initialQuery,
+  categories,
+  currentId,
+  firstKind,
+  defaultKind,
+  onClose,
+  onPick,
+}: {
+  anchor: React.RefObject<HTMLButtonElement | null>;
+  initialQuery: string;
+  categories: Category[];
+  currentId: number | null;
+  firstKind: string | null;
+  defaultKind: Kind;
+  onClose: () => void;
+  onPick: (c: Choice, query: string) => void;
+}) {
+  const [query, setQuery] = useState(initialQuery);
+  const q = query.trim().toLowerCase();
+  const boxRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; maxHeight: number } | null>(null);
+
+  // The tags that match, by section, then the two "+ New tag" choices.
+  const sections = tagSections(categories, firstKind)
+    .map((s) => ({
+      ...s,
+      tags: q
+        ? s.tags.filter((t) => matchAt(t.name, q) >= 0 || s.label.toLowerCase().includes(q))
+        : s.tags,
+    }))
+    .filter((s) => s.tags.length > 0);
+  const flat: Choice[] = [
+    ...sections.flatMap((s) => s.tags.map((tag) => ({ type: "tag" as const, tag, section: s.key }))),
+    { type: "new", kind: defaultKind },
+    { type: "new", kind: defaultKind === "expense" ? "income" : "expense" },
+  ];
+  const tagCount = flat.length - 2;
+
+  // What Enter would pick: the current tag before you type, then the best match.
+  const best = (() => {
+    if (!q) return Math.max(0, flat.findIndex((c) => c.type === "tag" && c.tag.id === currentId));
+    if (tagCount === 0) return 0;
+    let bi = 0;
+    let bs = Infinity;
+    flat.forEach((c, i) => {
+      if (c.type !== "tag") return;
+      const at = matchAt(c.tag.name, q);
+      // Prefer: name starts with it, then a word starts with it, then anywhere; shorter names first.
+      const wordStart = at === 0 || !/[a-z0-9]/i.test(c.tag.name[at - 1]);
+      const score = at < 0 ? 1e6 : (at === 0 ? 0 : wordStart ? 1000 : 2000) + c.tag.name.length;
+      if (score < bs) {
+        bs = score;
+        bi = i;
+      }
+    });
+    return bs >= 1e6 ? 0 : bi;
+  })();
+  // Follows the best match until you move with the arrow keys or mouse.
+  const [moved, setActive] = useState<number | null>(null);
+  const active = moved ?? best;
+
+  // Float under the pill (or above it near the bottom of the screen).
+  useLayoutEffect(() => {
+    const place = () => {
+      const r = anchor.current?.getBoundingClientRect();
+      if (!r) return;
+      const below = window.innerHeight - r.bottom - 8;
+      const above = r.top - 8;
+      const left = Math.min(r.left, window.innerWidth - 272);
+      setPos(
+        below >= 240 || below >= above
+          ? { left, top: r.bottom + 4, maxHeight: Math.min(360, below) }
+          : { left, bottom: window.innerHeight - r.top + 4, maxHeight: Math.min(360, above) },
+      );
+    };
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [anchor]);
+
+  // Close on a click elsewhere or when the page scrolls under it.
+  useEffect(() => {
+    const down = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (!boxRef.current?.contains(t) && !anchor.current?.contains(t)) onClose();
+    };
+    const scroll = (e: Event) => {
+      if (!boxRef.current?.contains(e.target as Node)) onClose();
+    };
+    document.addEventListener("pointerdown", down, true);
+    window.addEventListener("scroll", scroll, true);
+    return () => {
+      document.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("scroll", scroll, true);
+    };
+  }, [anchor, onClose]);
+
+  // Keep the highlighted row in view.
+  useEffect(() => {
+    listRef.current?.querySelector<HTMLElement>(`[data-i="${active}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [active, pos]);
+
+  const row = (c: Choice, i: number, children: React.ReactNode) => (
+    <div
+      key={c.type === "tag" ? c.tag.id : `new-${c.kind}`}
+      data-i={i}
+      role="option"
+      aria-selected={i === active}
+      onMouseDown={(e) => e.preventDefault()}
+      onMouseMove={() => i !== active && setActive(i)}
+      onClick={() => onPick(c, query.trim())}
+      className={clsx(
+        "flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[13px]",
+        i === active ? "bg-accent-soft text-ink" : "text-ink-2",
+      )}
+    >
+      {children}
+    </div>
+  );
+
+  let i = 0;
+  if (!pos) return null;
+  return createPortal(
+    <div
+      ref={boxRef}
+      className="fixed z-[60] flex w-64 flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-xl"
+      style={{ left: pos.left, top: pos.top, bottom: pos.bottom, maxHeight: pos.maxHeight }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <input
+        autoFocus
+        value={query}
+        onChange={(e) => {
+          setQuery(e.target.value);
+          setActive(null);
+        }}
+        placeholder="Type a tag…"
+        aria-label="Search tags"
+        role="combobox"
+        aria-expanded
+        className="border-b border-line bg-transparent px-3 py-2 text-[13px] outline-none placeholder:text-ink-3"
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            setActive((active + 1) % flat.length);
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            setActive((active - 1 + flat.length) % flat.length);
+          } else if (e.key === "Enter") {
+            e.preventDefault();
+            if (flat[active]) onPick(flat[active], query.trim());
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            onClose();
+          } else if (e.key === "Tab") {
+            onClose();
+          }
+        }}
+      />
+      <div ref={listRef} role="listbox" className="min-h-0 flex-1 overflow-y-auto p-1">
+        {sections.map((s) => (
+          <div key={s.key}>
+            <div className="px-2 pt-2 pb-1 text-[11px] font-medium text-ink-3 uppercase">{s.label}</div>
+            {s.tags.map((t) => {
+              const c = flat[i];
+              const idx = i++;
+              return row(
+                c,
+                idx,
+                <>
+                  <span className="w-5 text-center">{t.icon}</span>
+                  <span className="truncate">
+                    <Highlight text={t.name} q={q} />
+                  </span>
+                  {t.id === currentId && <span className="ml-auto text-[11px] text-ink-3">current</span>}
+                </>,
+              );
+            })}
+          </div>
+        ))}
+        {tagCount === 0 && <div className="px-2 py-2 text-xs text-ink-3">No tag matches “{query.trim()}”.</div>}
+        <div className="mt-1 border-t border-line pt-1">
+          {flat.slice(tagCount).map((c) => {
+            const idx = i++;
+            const word = c.type === "new" && c.kind === "expense" ? "expense" : "revenue";
+            return row(
+              c,
+              idx,
+              <span className="truncate">
+                + New {word} tag{query.trim() ? ` “${query.trim()}”` : "…"}
+              </span>,
+            );
+          })}
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 /** Small dialog to name a new tag (and optionally group it), then tag the transaction with it. */
 export function NewTagDialog({
   kind,
+  initialName = "",
   categories,
   txnId,
   onClose,
 }: {
   kind: Kind;
+  initialName?: string;
   categories: Category[];
   txnId?: number;
   onClose: () => void;
 }) {
   const router = useRouter();
   const [pending, start] = useTransition();
-  const [f, setF] = useState({ name: "", group: "", icon: "" });
+  const [f, setF] = useState({ name: initialName, group: "", icon: "" });
   const [err, setErr] = useState<string | null>(null);
   const ref = useRef<HTMLInputElement>(null);
   useEffect(() => {
