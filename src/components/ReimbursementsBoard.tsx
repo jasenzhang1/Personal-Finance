@@ -4,9 +4,9 @@ import clsx from "clsx";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
-import { ArrowRight, Check, ChevronDown, Copy, Link2, Send, Sparkles, X } from "lucide-react";
+import { ArrowRight, Check, ChevronDown, Copy, HelpCircle, Link2, Send, Sparkles, X } from "lucide-react";
 import type { Claim, Txn } from "@/lib/queries";
-import type { MatchSuggestion } from "@/lib/reimbursement-logic";
+import { SOMEONE, type MatchSuggestion } from "@/lib/reimbursement-logic";
 import { fmtDate, money } from "@/lib/format";
 import { acceptSuggestions, autoMatchAll, matchPayment, setClaimStatus, unmatchPayment } from "@/app/actions";
 import { Avatar, Badge, btn, Card, CardTitle, Empty, Progress, Stat } from "./ui";
@@ -30,6 +30,7 @@ export function ReimbursementsBoard({ claims, suggestions, payments, tab, person
     });
 
   const open = claims.filter((c) => c.status === "outstanding" || c.status === "partial");
+  const unnamed = open.filter((c) => c.person === SOMEONE).length;
   const owed = open.reduce((s, c) => s + c.remaining, 0);
   const since = new Date(Date.now() - 90 * 86_400_000).toISOString().slice(0, 10);
   const backRecently = claims.flatMap((c) => c.payments).filter((p) => p.date >= since).reduce((s, p) => s + p.amount, 0);
@@ -43,6 +44,7 @@ export function ReimbursementsBoard({ claims, suggestions, payments, tab, person
   const people = useMemo(() => {
     const m = new Map<string, { name: string; owed: number; count: number; oldest: number; items: Claim[]; aliases: string }>();
     for (const c of open) {
+      if (c.person === SOMEONE) continue;
       const p = m.get(c.person) ?? { name: c.person, owed: 0, count: 0, oldest: 0, items: [], aliases: c.aliases };
       p.owed += c.remaining;
       p.count++;
@@ -72,7 +74,7 @@ export function ReimbursementsBoard({ claims, suggestions, payments, tab, person
     <div className="flex flex-col gap-5">
       <Card>
         <div className="grid grid-cols-2 gap-6 md:grid-cols-4">
-          <Stat label="Owed to you" value={money(owed)} hint={`${open.length} open · ${people.length} ${people.length === 1 ? "person" : "people"}`} />
+          <Stat label="Owed to you" value={money(owed)} hint={`${open.length} open · ${people.length} ${people.length === 1 ? "person" : "people"}${unnamed ? ` · ${unnamed} not sure who` : ""}`} />
           <Stat label="Paid back · 90 days" value={<span className="text-pos">{money(backRecently)}</span>} hint="matched paybacks" />
           <Stat label="Avg. time to get paid" value={avgDays != null ? `${avgDays} days` : "—"} hint="from expense to last payment" />
           <div>
@@ -118,10 +120,10 @@ export function ReimbursementsBoard({ claims, suggestions, payments, tab, person
                   </div>
                   <Link2 size={16} className="hidden text-ink-3 md:block" />
                   <div className="flex min-w-0 items-center gap-3">
-                    <Avatar name={c.person} size={32} />
+                    <Who name={c.person} size={32} />
                     <div className="min-w-0">
                       <div className="truncate text-sm font-medium">
-                        {c.person}&apos;s share of {c.expense_name}
+                        {c.person === SOMEONE ? <>Owed back on {c.expense_name}</> : <>{c.person}&apos;s share of {c.expense_name}</>}
                       </div>
                       <div className="truncate text-xs text-ink-3">
                         {fmtDate(c.expense_date)} · {money(c.remaining)} left
@@ -209,7 +211,7 @@ export function ReimbursementsBoard({ claims, suggestions, payments, tab, person
               {tab === "open" ? (
                 <>Nobody owes you money right now. </>
               ) : null}
-              Open any purchase in <Link href="/transactions?view=expenses" className="text-accent">Expenses</Link> and choose &ldquo;Split with friends&rdquo; to start tracking.
+              In <Link href="/transactions?view=expenses" className="text-accent">Expenses</Link>, hover a purchase and click &ldquo;Owed back&rdquo;, or open it and choose &ldquo;Split with friends&rdquo;, to start tracking.
             </Empty>
           </div>
         ) : (
@@ -223,6 +225,16 @@ export function ReimbursementsBoard({ claims, suggestions, payments, tab, person
 
       {toast && <div className="fixed right-6 bottom-6 z-50 rounded-xl bg-ink px-4 py-2.5 text-sm text-page shadow-lg">{toast}</div>}
     </div>
+  );
+}
+
+/** A friend's avatar, or a question mark for money flagged before you knew who owes it. */
+function Who({ name, size }: { name: string; size: number }) {
+  if (name !== SOMEONE) return <Avatar name={name} size={size} />;
+  return (
+    <span className="flex shrink-0 items-center justify-center rounded-full bg-muted text-ink-3" style={{ width: size, height: size }}>
+      <HelpCircle size={Math.round(size * 0.55)} />
+    </span>
   );
 }
 
@@ -288,10 +300,11 @@ function ClaimItem({
   pending: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [all, setAll] = useState(false);
   const isOpen = c.status === "outstanding" || c.status === "partial";
   const pct = c.amount ? Math.min(1, (c.status === "resolved" ? c.amount : c.received) / c.amount) : 0;
   const candidates = useMemo(() => {
-    const names = [c.person, ...c.aliases.split(",")].map((n) => n.trim().toLowerCase()).filter((n) => n.length > 2);
+    const names = (c.person === SOMEONE ? [] : [c.person, ...c.aliases.split(",")]).map((n) => n.trim().toLowerCase()).filter((n) => n.length > 2);
     return payments
       .map((p) => {
         const t = `${p.name} ${p.merchant ?? ""} ${p.notes ?? ""}`.toLowerCase();
@@ -299,9 +312,9 @@ function ClaimItem({
         return { p, rank: (byName ? 2 : 0) + (Math.abs(p.remaining - c.remaining) < 0.01 ? 1 : 0) };
       })
       .filter((x) => x.p.date >= c.expense_date || x.rank >= 2)
-      .sort((a, b) => b.rank - a.rank || b.p.date.localeCompare(a.p.date))
-      .slice(0, 6);
+      .sort((a, b) => b.rank - a.rank || b.p.date.localeCompare(a.p.date));
   }, [c, payments]);
+  const shownCandidates = all ? candidates : candidates.slice(0, 6);
 
   return (
     <li className="border-b border-line last:border-b-0">
@@ -319,8 +332,8 @@ function ClaimItem({
           </div>
         </div>
         <div className="flex items-center gap-2 text-sm">
-          <Avatar name={c.person} size={24} />
-          <span className="truncate">{c.person}</span>
+          <Who name={c.person} size={24} />
+          <span className={clsx("truncate", c.person === SOMEONE && "text-ink-3")}>{c.person}</span>
         </div>
         <div>
           <div className="flex items-baseline justify-between text-sm">
@@ -382,10 +395,12 @@ function ClaimItem({
           </div>
           {isOpen && (
             <div>
-              <div className="mb-2 text-xs font-semibold text-ink-2">Link an incoming payment</div>
+              <div className="mb-2 text-xs font-semibold text-ink-2">
+                Link an incoming payment{c.person === SOMEONE && <span className="font-normal text-ink-3"> · whoever sent it becomes who owed it</span>}
+              </div>
               {candidates.length ? (
                 <ul className="flex flex-col gap-1.5">
-                  {candidates.map(({ p, rank }) => (
+                  {shownCandidates.map(({ p, rank }) => (
                     <li key={p.id} className="flex items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2 text-sm">
                       <span className="min-w-0 truncate">
                         {fmtDate(p.date)} · {p.merchant ?? p.name} {rank >= 2 && <Badge tone="info">Likely</Badge>}
@@ -402,6 +417,11 @@ function ClaimItem({
                 </ul>
               ) : (
                 <p className="text-sm text-ink-3">No unlinked incoming payments in the last 6 months.</p>
+              )}
+              {candidates.length > 6 && (
+                <button className="mt-2 text-xs text-ink-3 hover:text-ink" onClick={() => setAll(!all)}>
+                  {all ? "Show fewer" : `Show all ${candidates.length}`}
+                </button>
               )}
             </div>
           )}

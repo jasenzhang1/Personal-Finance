@@ -8,6 +8,9 @@
  *   match        - "this $24 Venmo pays back that claim"
  */
 
+/** Who owes you, for an expense flagged "owed back" before you know who. A payment linked to it names them. */
+export const SOMEONE = "Not sure yet";
+
 export type ClaimStatus = "outstanding" | "partial" | "resolved" | "forgiven";
 
 const EPS = 0.005;

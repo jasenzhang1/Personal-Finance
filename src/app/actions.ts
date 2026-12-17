@@ -11,7 +11,7 @@ import * as plaid from "@/lib/plaid";
 import { createTag, deleteTag, updateTag, type TagInput } from "@/lib/tags";
 import { createRule } from "@/lib/rules";
 import { isTagColor } from "@/lib/tagColors";
-import { linkPayback, payerName, purchaseCandidates, unlinkPayback } from "@/lib/paybacks";
+import { linkPayback, nameClaimPayer, payerName, purchaseCandidates, SOMEONE, unlinkPayback } from "@/lib/paybacks";
 import { checkStatement, type StatementCheck } from "@/lib/audit";
 
 type Result = { ok: true; message?: string } | { ok: false; error: string };
@@ -137,6 +137,27 @@ export async function splitTransaction(txnId: number, shares: { person: string; 
   }
 }
 
+/**
+ * "Someone owes me for this and hasn't paid yet." Flags (part of) a purchase as owed back so it waits on
+ * the Reimbursements page to be matched with the payment that settles it. Who is optional.
+ */
+export async function flagOwed(txnId: number, person: string, amount?: number): Promise<Result> {
+  try {
+    const db = getDb();
+    const t = db.prepare("SELECT amount, owed FROM txn_view WHERE id = ?").get(txnId) as { amount: number; owed: number } | undefined;
+    if (!t) throw new Error("Transaction not found");
+    if (t.amount >= 0) throw new Error("Only money you spent can be owed back.");
+    const left = Math.round((-t.amount - t.owed) * 100) / 100;
+    if (left < 0.01) throw new Error("All of this is already owed back.");
+    const amt = Math.round(Math.min(amount && amount > 0 ? amount : left, left) * 100) / 100;
+    const who = person.trim() || SOMEONE;
+    db.prepare("INSERT INTO reimbursements (expense_txn_id, person_id, amount) VALUES (?, ?, ?)").run(txnId, personId(who), amt);
+    return done(`Waiting on ${amt.toFixed(2)}${person.trim() ? ` from ${who}` : ""}. Match it with the payback under Reimbursements.`);
+  } catch (e) {
+    return fail(e);
+  }
+}
+
 export async function setClaimStatus(claimId: number, status: "open" | "settled" | "forgiven"): Promise<Result> {
   getDb()
     .prepare("UPDATE reimbursements SET status = ?, closed_at = CASE WHEN ? = 'open' THEN NULL ELSE datetime('now') END WHERE id = ?")
@@ -157,6 +178,7 @@ function applyMatch(claimId: number, paymentTxnId: number, amount: number) {
     .prepare("SELECT amount, COALESCE((SELECT SUM(amount) FROM reimbursement_matches WHERE payment_txn_id = t.id), 0) AS used FROM transactions t WHERE id = ?")
     .get(paymentTxnId) as { amount: number; used: number } | undefined;
   if (!claim || !pay) throw new Error("Not found");
+  const payer = db.prepare("SELECT name, merchant FROM transactions WHERE id = ?").get(paymentTxnId) as { name: string; merchant: string | null };
   if (pay.amount <= 0) throw new Error("A reimbursement has to be money coming in.");
   const max = Math.min(claim.amount - claim.received, pay.amount - pay.used);
   const amt = Math.round(Math.min(amount || max, max) * 100) / 100;
@@ -165,6 +187,7 @@ function applyMatch(claimId: number, paymentTxnId: number, amount: number) {
     `INSERT INTO reimbursement_matches (reimbursement_id, payment_txn_id, amount) VALUES (?, ?, ?)
      ON CONFLICT(reimbursement_id, payment_txn_id) DO UPDATE SET amount = amount + excluded.amount`,
   ).run(claimId, paymentTxnId, amt);
+  nameClaimPayer(db, claimId, payerName(payer));
   // Paybacks aren't income: re-categorize so they don't inflate "money in".
   db.prepare("UPDATE transactions SET category_id = ?, reviewed = 1 WHERE id = ?").run(categoryId(db, "Reimbursement"), paymentTxnId);
 }

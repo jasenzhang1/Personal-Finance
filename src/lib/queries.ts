@@ -1,7 +1,7 @@
 import "server-only";
 import { connection } from "next/server";
 import { getDb } from "./db";
-import { claimStatus, suggestMatches, type ClaimStatus, type MatchSuggestion } from "./reimbursement-logic";
+import { claimStatus, SOMEONE, suggestMatches, type ClaimStatus, type MatchSuggestion } from "./reimbursement-logic";
 import { detectRecurring } from "./recurring";
 import { addDays } from "./recurring";
 import { monthEnd, shiftMonth, today, ym } from "./format";
@@ -341,7 +341,8 @@ export async function listClaims(): Promise<Claim[]> {
 
 export async function getPeople() {
   await connection();
-  return getDb().prepare("SELECT * FROM people ORDER BY name").all() as { id: number; name: string; aliases: string }[];
+  // "Not sure yet" holds flagged expenses until a payback names who paid; it isn't a person to pick.
+  return getDb().prepare("SELECT * FROM people WHERE name != ? ORDER BY name").all(SOMEONE) as { id: number; name: string; aliases: string }[];
 }
 
 /** Incoming money that could be someone paying you back. */
@@ -365,7 +366,7 @@ export async function matchSuggestions(): Promise<MatchSuggestion[]> {
   return suggestMatches(
     claims.map((c) => ({
       id: c.id,
-      personName: c.person,
+      personName: c.person === SOMEONE ? "" : c.person,
       aliases: c.aliases.split(",").filter(Boolean),
       remaining: c.remaining,
       expenseDate: c.expense_date,

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createDb } from "../db";
 import { insertTransactions } from "../ingest";
-import { linkPayback, looksLikePayback, payerName, purchaseCandidates, rankPurchases, unlinkPayback } from "../paybacks";
+import { linkPayback, looksLikePayback, nameClaimPayer, payerName, purchaseCandidates, rankPurchases, SOMEONE, unlinkPayback } from "../paybacks";
 
 function setup() {
   const db = createDb();
@@ -77,6 +77,34 @@ describe("linking a payback to its purchase", () => {
     expect(txn(db, "dinner").owed).toBe(0);
     expect(txn(db, "back").kind).toBe("reimbursement"); // still a payback, just not linked
     expect(db.prepare("SELECT COUNT(*) AS n FROM reimbursements").get()).toEqual({ n: 0 });
+  });
+
+  it("fills a purchase flagged as owed back, and names whoever paid it", () => {
+    const { db, card, venmo } = setup();
+    insertTransactions(db, card, [{ externalId: "tickets", date: "2026-04-10", name: "CITY THEATER", amount: -60 }]);
+    insertTransactions(db, venmo, [{ externalId: "pay", date: "2026-04-12", name: 'Sam Rivera "tickets"', amount: 60 }]);
+    const tickets = txn(db, "tickets").id;
+    const pay = txn(db, "pay").id;
+    // Flagged "owed back" before knowing who: the whole purchase is waiting.
+    const someone = (db.prepare("INSERT INTO people (name) VALUES (?) RETURNING id").get(SOMEONE) as { id: number }).id;
+    db.prepare("INSERT INTO reimbursements (expense_txn_id, person_id, amount) VALUES (?, ?, 60)").run(tickets, someone);
+    expect(txn(db, "tickets").owed).toBe(60);
+
+    // Still offered as a match, and linking fills the flag instead of refusing.
+    expect(purchaseCandidates(db, pay).map((c) => c.id)).toContain(tickets);
+    expect(linkPayback(db, pay, tickets, "Sam Rivera")).toBe(60);
+    const claims = db.prepare("SELECT p.name, r.amount FROM reimbursements r JOIN people p ON p.id = r.person_id").all();
+    expect(claims).toEqual([{ name: "Sam Rivera", amount: 60 }]);
+    expect(txn(db, "pay").matched_in).toBe(60);
+  });
+
+  it("only renames claims nobody was named on", () => {
+    const { db, card } = setup();
+    insertTransactions(db, card, [{ externalId: "x", date: "2026-04-10", name: "SHOP", amount: -20 }]);
+    const jo = (db.prepare("INSERT INTO people (name) VALUES ('Jo Park') RETURNING id").get() as { id: number }).id;
+    const claim = (db.prepare("INSERT INTO reimbursements (expense_txn_id, person_id, amount) VALUES (?, ?, 20) RETURNING id").get(txn(db, "x").id, jo) as { id: number }).id;
+    nameClaimPayer(db, claim, "Sam Rivera");
+    expect(db.prepare("SELECT person_id FROM reimbursements WHERE id = ?").get(claim)).toEqual({ person_id: jo });
   });
 
   it("ranks an exact refund and an even share above unrelated purchases", () => {

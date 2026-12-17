@@ -1,5 +1,8 @@
 import type { Database } from "./sqlite";
 import { categoryId } from "./db";
+import { SOMEONE } from "./reimbursement-logic";
+
+export { SOMEONE };
 
 /**
  * Money that comes back for something you bought: a friend's Venmo/Zelle for their share,
@@ -110,8 +113,9 @@ export function purchaseCandidates(db: Database, paymentId: number, q?: string, 
     | { id: number; date: string; amount: number; name: string; merchant: string | null; notes: string | null }
     | undefined;
   if (!pay) return [];
-  const where = ["account_hidden = 0", "hidden = 0", "kind = 'expense'", "amount < 0", "-amount - owed > 0.005"];
-  const args: (string | number)[] = [];
+  const payer = payerName(pay);
+  const where = ["account_hidden = 0", "hidden = 0", "kind = 'expense'", "amount < 0", `-amount - owed + ${FILLABLE} > 0.005`];
+  const args: (string | number)[] = [payer, SOMEONE]; // for FILLABLE in the WHERE
   if (q?.trim()) {
     const like = `%${q.trim()}%`;
     where.push("(name LIKE ? OR merchant LIKE ? OR notes LIKE ? OR printf('%.2f', -amount) LIKE ?)");
@@ -125,11 +129,36 @@ export function purchaseCandidates(db: Database, paymentId: number, q?: string, 
   const rows = db
     .prepare(
       `SELECT id, date, COALESCE(merchant, name) AS name, notes, category, icon, amount,
-              ROUND(-amount - owed, 2) AS room
+              ROUND(-amount - owed + ${FILLABLE}, 2) AS room
        FROM txn_view WHERE ${where.join(" AND ")} ORDER BY date DESC LIMIT 400`,
     )
-    .all(...args) as Omit<PurchaseCandidate, "score" | "why">[];
-  return rankPurchases(pay, rows, payerName(pay)).slice(0, limit);
+    .all(payer, SOMEONE, ...args) as Omit<PurchaseCandidate, "score" | "why">[];
+  return rankPurchases(pay, rows, payer).slice(0, limit);
+}
+
+/** Still waiting on open claims of a purchase (txn_view row) that a payment from ? (payer) or ? (SOMEONE) can fill. */
+const FILLABLE = `COALESCE((SELECT SUM(c.amount - c.received) FROM claim_view c
+  WHERE c.expense_txn_id = txn_view.id AND c.status = 'open' AND (lower(c.person) = lower(?) OR c.person = ?)), 0)`;
+
+/** Open claims on a purchase this payer's money can go to: their own first, then ones flagged before you knew who. */
+function fillableClaims(db: Database, purchaseId: number, payer: string) {
+  return db
+    .prepare(
+      `SELECT id, person, ROUND(amount - received, 2) AS left FROM claim_view
+       WHERE expense_txn_id = ? AND status = 'open' AND amount - received > 0.005 AND (lower(person) = lower(?) OR person = ?)
+       ORDER BY lower(person) = lower(?) DESC, id`,
+    )
+    .all(purchaseId, payer, SOMEONE, payer) as { id: number; person: string; left: number }[];
+}
+
+/** A claim flagged before you knew who owes it now belongs to whoever paid it back. */
+export function nameClaimPayer(db: Database, claimId: number, payer: string) {
+  if (!payer.trim()) return;
+  db.prepare(`UPDATE reimbursements SET person_id = ? WHERE id = ? AND person_id = (SELECT id FROM people WHERE name = ?)`).run(
+    personId(db, payer),
+    claimId,
+    SOMEONE,
+  );
 }
 
 function personId(db: Database, name: string) {
@@ -157,13 +186,30 @@ export function linkPayback(db: Database, paymentId: number, purchaseId: number,
     if (!pay || !buy) throw new Error("Transaction not found");
     if (pay.amount <= 0) throw new Error("A payback has to be money coming in.");
     if (buy.amount >= 0) throw new Error("Pick a purchase (money you spent).");
-    const max = Math.min(pay.amount - pay.used, -buy.amount - buy.owed);
+    // Money already flagged as owed on this purchase (by this payer, or "not sure yet") is filled first.
+    const open = fillableClaims(db, purchaseId, payer);
+    const waiting = open.reduce((s, c) => s + c.left, 0);
+    const max = Math.min(pay.amount - pay.used, -buy.amount - buy.owed + waiting);
     const amt = Math.round(Math.min(amount && amount > 0 ? amount : max, max) * 100) / 100;
     if (amt < 0.01) throw new Error("Nothing left to link: the payment is used up or the purchase is already fully covered.");
-    const claim = db
-      .prepare("INSERT INTO reimbursements (expense_txn_id, person_id, amount, status, auto, closed_at) VALUES (?, ?, ?, 'open', 1, NULL) RETURNING id")
-      .get(purchaseId, personId(db, payer), amt) as { id: number };
-    db.prepare("INSERT INTO reimbursement_matches (reimbursement_id, payment_txn_id, amount) VALUES (?, ?, ?)").run(claim.id, paymentId, amt);
+    const match = db.prepare(
+      `INSERT INTO reimbursement_matches (reimbursement_id, payment_txn_id, amount) VALUES (?, ?, ?)
+       ON CONFLICT(reimbursement_id, payment_txn_id) DO UPDATE SET amount = amount + excluded.amount`,
+    );
+    let rest = amt;
+    for (const c of open) {
+      if (rest < 0.005) break;
+      const part = Math.round(Math.min(rest, c.left) * 100) / 100;
+      match.run(c.id, paymentId, part);
+      nameClaimPayer(db, c.id, payer);
+      rest = Math.round((rest - part) * 100) / 100;
+    }
+    if (rest >= 0.01) {
+      const claim = db
+        .prepare("INSERT INTO reimbursements (expense_txn_id, person_id, amount, status, auto, closed_at) VALUES (?, ?, ?, 'open', 1, NULL) RETURNING id")
+        .get(purchaseId, personId(db, payer), rest) as { id: number };
+      match.run(claim.id, paymentId, rest);
+    }
     db.prepare("UPDATE transactions SET category_id = ?, reviewed = 1 WHERE id = ?").run(categoryId(db, "Reimbursement"), paymentId);
     return amt;
   })();

@@ -12,6 +12,7 @@ import { ClaimBadge, rollup } from "./ClaimStatus";
 import { TxnDrawer } from "./TxnDrawer";
 import { TagSelect, tagSections } from "./Tags";
 import { InlineEdit } from "./InlineEdit";
+import { OwedFlag } from "./OwedFlag";
 
 type Props = {
   txns: Txn[];
@@ -353,7 +354,7 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
               <li key={t.id} className="border-b border-line last:border-b-0">
                 <div
                   className={clsx(
-                    "grid cursor-pointer grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 px-5 py-2.5 hover:bg-hover",
+                    "group grid cursor-pointer grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 px-5 py-2.5 hover:bg-hover",
                     GRID,
                     openId === t.id && "bg-hover",
                   )}
@@ -435,6 +436,10 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
                       <Badge tone="good">
                         <Users size={11} /> Pays back {from.map((x) => x.expense).filter((v, i, a) => a.indexOf(v) === i).join(", ")}
                       </Badge>
+                    )}
+                    {/* A purchase nobody owes you for yet: flag it as owed back, right from the table. */}
+                    {!cs && t.amount < 0 && t.kind === "expense" && view !== "hidden" && (
+                      <OwedFlag txnId={t.id} left={-t.amount} people={people} className="md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100" />
                     )}
                     {t.kind === "reimbursement" && t.amount - t.matched_in > 0.005 && (
                       <Badge tone="warn">{t.matched_in > 0 ? `${money(t.amount - t.matched_in)} not linked` : "Link to a purchase"}</Badge>
