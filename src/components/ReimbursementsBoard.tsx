@@ -3,19 +3,37 @@
 import clsx from "clsx";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import { ArrowRight, Check, ChevronDown, Copy, HelpCircle, Link2, Send, Sparkles, X } from "lucide-react";
-import type { Claim, Txn } from "@/lib/queries";
-import { SOMEONE, type MatchSuggestion } from "@/lib/reimbursement-logic";
+import type { Claim, Txn, UnlinkedPayback } from "@/lib/queries";
+import { likelyPaysBack, SOMEONE, type MatchSuggestion } from "@/lib/reimbursement-logic";
 import { fmtDate, money } from "@/lib/format";
 import { acceptSuggestions, autoMatchAll, matchPayment, setClaimStatus, unmatchPayment } from "@/app/actions";
 import { Avatar, Badge, btn, Card, CardTitle, Empty, Progress, Stat } from "./ui";
 import { ClaimBadge } from "./ClaimStatus";
+import { PaybackTray } from "./PaybackTray";
 
 type Payment = Txn & { remaining: number };
-type Props = { claims: Claim[]; suggestions: MatchSuggestion[]; payments: Payment[]; tab: string; person?: string };
+type Props = { claims: Claim[]; suggestions: MatchSuggestion[]; payments: Payment[]; paybacks: UnlinkedPayback[]; tab: string; person?: string };
 
-export function ReimbursementsBoard({ claims, suggestions, payments, tab, person }: Props) {
+/** Where a reimbursement being carried can be dropped: an open claim, and how likely it is the one. */
+type Drop = { likely: string | null; over: boolean; onOver: () => void; onLeave: () => void; onDrop: () => void };
+
+/** Why this reimbursement probably settles this open claim, or null. */
+function likelyClaim(p: UnlinkedPayback, c: Claim): string | null {
+  const names = (c.person === SOMEONE ? [] : [c.person, ...c.aliases.split(",")])
+    .flatMap((n) => n.toLowerCase().split(/\s+/))
+    .map((w) => w.replace(/^@/, ""))
+    .filter((w) => w.length > 2);
+  const sender = `${p.payer} ${p.name}`.toLowerCase();
+  const fromThem = names.some((w) => sender.includes(w));
+  const amount = likelyPaysBack(p, { date: c.expense_date, amount: c.expense_amount, room: c.remaining });
+  if (fromThem && amount) return `from ${c.person}, ${amount}`;
+  if (fromThem) return `from ${c.person}`;
+  return amount;
+}
+
+export function ReimbursementsBoard({ claims, suggestions, payments, paybacks, tab, person }: Props) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [toast, setToast] = useState<string | null>(null);
@@ -28,6 +46,32 @@ export function ReimbursementsBoard({ claims, suggestions, payments, tab, person
       setTimeout(() => setToast(null), 3500);
       router.refresh();
     });
+
+  // A labeled reimbursement being dragged (or clicked, then dropped by clicking) onto an open claim.
+  const [held, setHeld] = useState<number | null>(null);
+  const [over, setOver] = useState<number | null>(null);
+  const carrying = held !== null ? paybacks.find((p) => p.id === held) : undefined;
+  useEffect(() => {
+    if (held === null) return;
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setHeld(null);
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [held]);
+  const dropOn = (c: Claim): Drop | undefined => {
+    if (!carrying || !(c.status === "outstanding" || c.status === "partial")) return undefined;
+    const pay = carrying;
+    return {
+      likely: likelyClaim(pay, c),
+      over: over === c.id,
+      onOver: () => over !== c.id && setOver(c.id),
+      onLeave: () => setOver((o) => (o === c.id ? null : o)),
+      onDrop: () => {
+        setHeld(null);
+        setOver(null);
+        run(() => matchPayment(c.id, pay.id));
+      },
+    };
+  };
 
   const open = claims.filter((c) => c.status === "outstanding" || c.status === "partial");
   const unnamed = open.filter((c) => c.person === SOMEONE).length;
@@ -63,7 +107,8 @@ export function ReimbursementsBoard({ claims, suggestions, payments, tab, person
 
   const list = claims.filter((c) => {
     if (person && c.person !== person) return false;
-    if (tab === "open") return c.status === "outstanding" || c.status === "partial";
+    // While carrying a reimbursement, only open items can take it.
+    if (tab === "open" || carrying) return c.status === "outstanding" || c.status === "partial";
     if (tab === "resolved") return c.status === "resolved" || c.status === "forgiven";
     return true;
   });
@@ -186,6 +231,22 @@ export function ReimbursementsBoard({ claims, suggestions, payments, tab, person
         </div>
       )}
 
+      <div className={clsx(paybacks.length > 0 && "flex flex-col gap-4 lg:grid lg:grid-cols-[minmax(0,1fr)_17rem] lg:items-start")}>
+      {paybacks.length > 0 && (
+        <div className="lg:order-2">
+          <PaybackTray
+            paybacks={paybacks}
+            held={held}
+            onHold={setHeld}
+            onDragStart={setHeld}
+            onDragEnd={() => {
+              setHeld(null);
+              setOver(null);
+            }}
+            target="item"
+          />
+        </div>
+      )}
       <Card pad={false}>
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-3">
           <div className="inline-flex rounded-lg border border-line bg-surface p-0.5 text-sm">
@@ -217,11 +278,12 @@ export function ReimbursementsBoard({ claims, suggestions, payments, tab, person
         ) : (
           <ul>
             {list.map((c) => (
-              <ClaimItem key={c.id} c={c} payments={payments} run={run} pending={pending} />
+              <ClaimItem key={c.id} c={c} payments={payments} run={run} pending={pending} drop={dropOn(c)} />
             ))}
           </ul>
         )}
       </Card>
+      </div>
 
       {toast && <div className="fixed right-6 bottom-6 z-50 rounded-xl bg-ink px-4 py-2.5 text-sm text-page shadow-lg">{toast}</div>}
     </div>
@@ -293,11 +355,14 @@ function ClaimItem({
   payments,
   run,
   pending,
+  drop,
 }: {
   c: Claim;
   payments: Payment[];
   run: (fn: () => Promise<{ ok: boolean; message?: string; error?: string }>) => void;
   pending: boolean;
+  /** Set while a reimbursement is being carried and this item can take it. */
+  drop?: Drop;
 }) {
   const [open, setOpen] = useState(false);
   const [all, setAll] = useState(false);
@@ -318,7 +383,32 @@ function ClaimItem({
 
   return (
     <li className="border-b border-line last:border-b-0">
-      <div className="grid cursor-pointer items-center gap-3 px-5 py-3.5 hover:bg-hover md:grid-cols-[minmax(0,2fr)_minmax(0,1.2fr)_minmax(0,1.3fr)_12.5rem]" onClick={() => setOpen(!open)}>
+      <div
+        className={clsx(
+          "grid cursor-pointer items-center gap-3 px-5 py-3.5 hover:bg-hover md:grid-cols-[minmax(0,2fr)_minmax(0,1.2fr)_minmax(0,1.3fr)_12.5rem]",
+          drop?.likely && "bg-accent-soft/60",
+          drop?.over && "bg-accent-soft outline-2 -outline-offset-2 outline-accent",
+        )}
+        onClick={() => (drop ? drop.onDrop() : setOpen(!open))}
+        onDragOver={
+          drop
+            ? (e) => {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = "link";
+                drop.onOver();
+              }
+            : undefined
+        }
+        onDragLeave={drop ? (e) => !e.currentTarget.contains(e.relatedTarget as Node) && drop.onLeave() : undefined}
+        onDrop={
+          drop
+            ? (e) => {
+                e.preventDefault();
+                drop.onDrop();
+              }
+            : undefined
+        }
+      >
         <div className="flex min-w-0 items-center gap-3">
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted">{c.expense_icon}</span>
           <div className="min-w-0">
@@ -343,6 +433,7 @@ function ClaimItem({
           <Progress value={pct} tone={c.status === "resolved" ? "good" : "accent"} className="mt-1.5 h-1.5" />
         </div>
         <div className="flex items-center justify-end gap-2">
+          {drop?.likely && <Badge tone="info">Likely · {drop.likely}</Badge>}
           <ClaimBadge status={c.status} />
           {isOpen && c.age_days > 30 && <Badge tone="bad">{c.age_days}d</Badge>}
           <ChevronDown size={16} className={clsx("text-ink-3 transition", open && "rotate-180")} />

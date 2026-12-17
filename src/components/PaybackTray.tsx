@@ -18,13 +18,16 @@ export function PaybackTray({
   onDragStart,
   onDragEnd,
   onClose,
+  target = "purchase",
 }: {
   paybacks: UnlinkedPayback[];
   held: number | null;
   onHold: (id: number | null) => void;
   onDragStart: (id: number) => void;
   onDragEnd: () => void;
-  onClose: () => void;
+  onClose?: () => void;
+  /** What you drop it on, for the hints. */
+  target?: string;
 }) {
   const [q, setQ] = useState("");
   const shown = useMemo(() => {
@@ -49,20 +52,22 @@ export function PaybackTray({
             {paybacks.length ? `${paybacks.length} · ${money(total)}` : "All linked"}
           </div>
         </div>
-        <button className="rounded p-1 text-ink-3 hover:bg-muted hover:text-ink" aria-label="Close" onClick={onClose}>
-          <X size={15} />
-        </button>
+        {onClose && (
+          <button className="rounded p-1 text-ink-3 hover:bg-muted hover:text-ink" aria-label="Close" onClick={onClose}>
+            <X size={15} />
+          </button>
+        )}
       </div>
 
       {held !== null ? (
         <div className="border-b border-line bg-accent-soft px-4 py-2 text-xs">
-          Drop it on (or click) the purchase it pays back.{" "}
+          Drop it on (or click) the {target} it pays back.{" "}
           <button className="underline underline-offset-2" onClick={() => onHold(null)}>
             Cancel
           </button>
         </div>
       ) : (
-        paybacks.length > 0 && <p className="px-4 pt-2.5 text-xs text-ink-3">Drag one onto the purchase it pays back, or click it and then click the purchase.</p>
+        paybacks.length > 0 && <p className="px-4 pt-2.5 text-xs text-ink-3">Drag one onto the {target} it pays back, or click it and then click the {target}.</p>
       )}
 
       {paybacks.length > 5 && (
