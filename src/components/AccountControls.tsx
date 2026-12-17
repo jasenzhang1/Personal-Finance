@@ -8,6 +8,7 @@ import { Eye, EyeOff, Link2, MoreHorizontal, Pencil, Sparkles, Trash2, Upload } 
 import {
   createManualAccount,
   deleteAccount,
+  importAmazonOrders,
   importCsv,
   loadDemoData,
   plaidExchange,
@@ -122,6 +123,72 @@ export function CsvImportForm({ accounts }: { accounts: { id: number; label: str
         </button>
       </div>
       <Msg msg={msg} />
+    </form>
+  );
+}
+
+/* ---------------------------------------------------------------- Amazon */
+
+export function AmazonOrdersForm() {
+  const router = useRouter();
+  const [pending, start] = useTransition();
+  const [res, setRes] = useState<Extract<Awaited<ReturnType<typeof importAmazonOrders>>, { ok: true }> | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  return (
+    <form
+      className="flex flex-col gap-3"
+      action={(fd) =>
+        start(async () => {
+          const r = await importAmazonOrders(fd);
+          if (r.ok) {
+            setRes(r);
+            setErr(null);
+          } else {
+            setErr(r.error);
+            setRes(null);
+          }
+          router.refresh();
+        })
+      }
+    >
+      <label className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-line-strong px-4 py-5 text-center text-sm hover:bg-hover">
+        <Upload size={18} className="text-ink-3" />
+        <span className="font-medium">Choose Retail.OrderHistory.1.csv</span>
+        <span className="text-xs text-ink-3">From the &ldquo;Your Orders&rdquo; zip Amazon emails you</span>
+        <input type="file" name="file" accept=".csv,text/csv" required className="mt-2 text-xs" />
+      </label>
+      <div>
+        <button className={btn.primary} disabled={pending}>
+          {pending ? "Matching…" : "Match orders"}
+        </button>
+      </div>
+      {err && <p className="rounded-lg bg-bad-bg px-3 py-2 text-sm text-bad-ink">{err}</p>}
+      {res && (
+        <div className="text-sm">
+          <p className="rounded-lg bg-good-bg px-3 py-2 text-good-ink">
+            Filled in {res.matched} Amazon charge{res.matched === 1 ? "" : "s"} ({res.itemsMatched} of {res.items - res.alreadyDone} items)
+            {res.alreadyDone ? `. ${res.alreadyDone} items were matched before` : ""}
+            {res.notesKept ? `. Kept your own note on ${res.notesKept}` : ""}.
+          </p>
+          {res.unmatched.length > 0 && (
+            <details className="mt-2">
+              <summary className="cursor-pointer text-xs text-ink-2">
+                {res.unmatched.length} item{res.unmatched.length === 1 ? "" : "s"} with no matching charge (gift card, another card, or not synced yet)
+              </summary>
+              <ul className="mt-1 max-h-60 divide-y divide-line overflow-y-auto text-xs">
+                {res.unmatched.map((u, i) => (
+                  <li key={i} className="flex justify-between gap-3 py-1.5">
+                    <span className="min-w-0 truncate">{u.name}</span>
+                    <span className="tabular whitespace-nowrap text-ink-3">
+                      {u.date} · ${u.total.toFixed(2)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </div>
+      )}
     </form>
   );
 }

@@ -12,6 +12,7 @@ import { getDb, categoryId } from "./db";
 import { decrypt, encrypt } from "./crypto";
 import { insertTransactions, snapshotBalances, type IncomingTxn } from "./ingest";
 import { today } from "./format";
+import { DETAILS_KEEPING_AMAZON } from "./amazon";
 
 export function plaidConfigured() {
   return Boolean(process.env.PLAID_CLIENT_ID && process.env.PLAID_SECRET);
@@ -248,7 +249,7 @@ export async function syncItem(itemDbId: number) {
         options: { include_original_description: true },
       });
       const byAccount = new Map<number, IncomingTxn[]>();
-      const upd = db.prepare("UPDATE transactions SET date = ?, name = ?, amount = ?, pending = ?, details = ? WHERE external_id = ?");
+      const upd = db.prepare(`UPDATE transactions SET date = ?, name = ?, amount = ?, pending = ?, details = ${DETAILS_KEEPING_AMAZON} WHERE external_id = ?`);
       for (const t of data.added) {
         const id = acctId(t.account_id);
         if (!id) continue;
@@ -256,7 +257,7 @@ export async function syncItem(itemDbId: number) {
         // by turning the pending row into the posted one, with the final amount (tips!).
         if (t.pending_transaction_id && carryOverPending(t.pending_transaction_id, t.transaction_id)) {
           const x = toIncoming(t);
-          upd.run(x.date, x.name, x.amount, 0, x.details ?? null, t.transaction_id);
+          upd.run(x.date, x.name, x.amount, 0, x.details ?? null, x.details ?? null, t.transaction_id);
           continue;
         }
         byAccount.set(id, [...(byAccount.get(id) ?? []), toIncoming(t, peer)]);
@@ -264,7 +265,7 @@ export async function syncItem(itemDbId: number) {
       for (const [id, txns] of byAccount) insertTransactions(db, id, txns);
       for (const t of data.modified) {
         const x = toIncoming(t);
-        upd.run(x.date, x.name, x.amount, x.pending ? 1 : 0, x.details ?? null, t.transaction_id);
+        upd.run(x.date, x.name, x.amount, x.pending ? 1 : 0, x.details ?? null, x.details ?? null, t.transaction_id);
       }
       const del = db.prepare("DELETE FROM transactions WHERE external_id = ?");
       for (const r of data.removed) if (r.transaction_id) del.run(r.transaction_id);
@@ -325,7 +326,7 @@ function carryOverPending(pendingExtId: string, postedExtId: string) {
 export async function backfillDetails(): Promise<{ updated: number; errors: string[] }> {
   const db = getDb();
   const items = db.prepare("SELECT id, access_token, institution_name FROM plaid_items").all() as { id: number; access_token: string; institution_name: string | null }[];
-  const set = db.prepare("UPDATE transactions SET details = ? WHERE external_id = ?");
+  const set = db.prepare(`UPDATE transactions SET details = ${DETAILS_KEEPING_AMAZON} WHERE external_id = ?`);
   let updated = 0;
   const errors: string[] = [];
   for (const item of items) {
@@ -335,7 +336,7 @@ export async function backfillDetails(): Promise<{ updated: number; errors: stri
       for (let page = 0; page < 50; page++) {
         const { data } = await plaid().transactionsSync({ access_token: accessToken, cursor, count: 500, options: { include_original_description: true } });
         db.transaction(() => {
-          for (const t of [...data.added, ...data.modified]) updated += Number(set.run(plaidDetails(t), t.transaction_id).changes);
+          for (const t of [...data.added, ...data.modified]) updated += Number(set.run(plaidDetails(t), plaidDetails(t), t.transaction_id).changes);
         })();
         cursor = data.next_cursor;
         if (!data.has_more) break;

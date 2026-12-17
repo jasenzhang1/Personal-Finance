@@ -1,5 +1,5 @@
 import { AlertTriangle, Info } from "lucide-react";
-import { AccountMenu, CsvImportForm, DemoButton, ManualAccountForm, PlaidLinkButton } from "@/components/AccountControls";
+import { AccountMenu, AmazonOrdersForm, CsvImportForm, DemoButton, ManualAccountForm, PlaidLinkButton } from "@/components/AccountControls";
 import { Badge, Card, CardTitle, InstitutionLogo, PageHeader, Progress, Stat } from "@/components/ui";
 import { getAccounts, isLiability, netWorthOf, type Account } from "@/lib/queries";
 import { plaidConfigured } from "@/lib/plaid";
@@ -133,6 +133,13 @@ export default async function AccountsPage() {
           <Card>
             <CardTitle sub="Upload a statement export">Import CSV</CardTitle>
             <CsvImportForm accounts={accounts.filter((a) => a.source !== "plaid").map((a) => ({ id: a.id, label: `${a.institution} · ${a.name}` }))} />
+          </Card>
+          <Card>
+            <CardTitle sub="Fill in what each Amazon charge was for. Nothing new is added.">Amazon orders</CardTitle>
+            <AmazonOrdersForm />
+            <p className="mt-3 text-xs text-ink-3">
+              On Amazon go to <b>Account → Request Your Data</b>, pick <b>Your Orders</b>, and open the zip they email you. Matching again later is safe.
+            </p>
           </Card>
           <Card>
             <CardTitle sub="Cash, a car, a 401(k) Plaid can't reach…">Add manual account</CardTitle>

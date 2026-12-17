@@ -25,6 +25,7 @@ type Plaid = {
   check_number?: string;
   iso_currency_code?: string;
   statement?: Record<string, string>;
+  amazon?: { orders: string[]; items: { name: string; qty: number; total: number }[] };
 };
 
 const human = (s?: string) => (s ? s.toLowerCase().replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase()) : "");
@@ -78,6 +79,30 @@ export function BankDetails({ txnId }: { txnId: number }) {
     ["Check number", d.check_number],
     ...meta.map(([k, v]): [string, React.ReactNode] => [human(k), v]),
     ...Object.entries(d.statement ?? {}).map(([k, v]): [string, React.ReactNode] => [k, v]),
+    ...(d.amazon
+      ? [
+          [
+            `Amazon order${d.amazon.orders.length > 1 ? "s" : ""}`,
+            d.amazon.orders.map((o, i) => (
+              <span key={o}>
+                {i > 0 && ", "}
+                <a
+                  href={`https://www.amazon.com/gp/your-account/order-details?orderID=${encodeURIComponent(o)}`}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="inline-flex items-center gap-1 font-mono text-[13px] text-accent hover:underline"
+                >
+                  {o} <ExternalLink size={12} />
+                </a>
+              </span>
+            )),
+          ] as [string, React.ReactNode],
+          ...d.amazon.items.map((it): [string, React.ReactNode] => [
+            "Item",
+            `${it.name}${it.qty > 1 ? ` ×${it.qty}` : ""} · $${it.total.toFixed(2)}`,
+          ]),
+        ]
+      : []),
   ];
   const shown = rows.filter(([, v]) => v !== undefined && v !== null && v !== "");
   const fromBankFeed = data.source === "plaid";

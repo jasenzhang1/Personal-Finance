@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { categoryId, getDb } from "@/lib/db";
 import { parseStatement } from "@/lib/csv";
+import { applyAmazonOrders, parseAmazonOrders, type AmazonImportResult } from "@/lib/amazon";
 import { insertTransactions, snapshotBalances } from "@/lib/ingest";
 import { clearDemo, seedDemo } from "@/lib/demo";
 import { today } from "@/lib/format";
@@ -320,6 +321,22 @@ export async function importCsv(form: FormData): Promise<Result> {
     return done(`${fmt}: imported ${added} transaction${added === 1 ? "" : "s"}${duplicates ? `, skipped ${duplicates} already imported` : ""}${parsed.skipped ? `, ignored ${parsed.skipped} incomplete rows` : ""}.`);
   } catch (e) {
     return fail(e);
+  }
+}
+
+/** Amazon "Your Orders" export: fill in what each Amazon charge was for. Adds no transactions. */
+export async function importAmazonOrders(form: FormData): Promise<({ ok: true } & AmazonImportResult) | { ok: false; error: string }> {
+  try {
+    const file = form.get("file") as File | null;
+    if (!file || !file.size) throw new Error("Choose your Amazon order history file (CSV)");
+    if (file.size > 25 * 1024 * 1024) throw new Error("File is larger than 25 MB");
+    const { items } = parseAmazonOrders(await file.text());
+    if (!items.length) throw new Error("No orders found in that file");
+    const r = applyAmazonOrders(getDb(), items);
+    revalidatePath("/", "layout");
+    return { ok: true, ...r };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
 }
 
