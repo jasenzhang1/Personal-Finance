@@ -151,3 +151,23 @@ export function suggestMatches(claims: OpenClaim[], payments: CandidatePayment[]
   }
   return out;
 }
+
+/**
+ * While you drag a reimbursement over your purchases: does this purchase look like the one it pays back?
+ * Same amount as what's left of the purchase, or an even share of it (you split a $90 dinner three ways),
+ * bought no later than a few days after the money came in and no more than 4 months before.
+ * Returns why, or null.
+ */
+export function likelyPaysBack(
+  payback: { date: string; remaining: number },
+  purchase: { date: string; amount: number; room: number },
+): string | null {
+  const gap = daysBetween(purchase.date, payback.date);
+  if (gap < -5 || gap > 120 || purchase.room < 0.01) return null;
+  if (Math.abs(purchase.room - payback.remaining) < 0.01) return "same amount";
+  const spent = -purchase.amount;
+  for (let k = 2; k <= 8; k++) {
+    if (Math.abs(spent / k - payback.remaining) < 0.02 && payback.remaining <= purchase.room + 0.01) return `a 1/${k} share`;
+  }
+  return null;
+}

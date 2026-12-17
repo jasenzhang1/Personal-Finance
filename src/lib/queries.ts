@@ -2,6 +2,7 @@ import "server-only";
 import { connection } from "next/server";
 import { getDb } from "./db";
 import { claimStatus, SOMEONE, suggestMatches, type ClaimStatus, type MatchSuggestion } from "./reimbursement-logic";
+import { payerName } from "./paybacks";
 import { detectRecurring } from "./recurring";
 import { addDays } from "./recurring";
 import { monthEnd, shiftMonth, today, ym } from "./format";
@@ -358,6 +359,20 @@ export async function candidatePayments(): Promise<(Txn & { remaining: number })
     )
     .all() as Txn[];
   return rows.map((t) => ({ ...t, remaining: Math.round((t.amount - t.matched_in) * 100) / 100 }));
+}
+
+/** Money you labeled "Reimbursement" that isn't linked to a purchase yet (any date), for the drag-to-link tray. */
+export type UnlinkedPayback = Txn & { remaining: number; payer: string };
+export async function unlinkedPaybacks(): Promise<UnlinkedPayback[]> {
+  await connection();
+  const rows = getDb()
+    .prepare(
+      `SELECT * FROM txn_view
+       WHERE ${VISIBLE} AND kind = 'reimbursement' AND amount > 0 AND amount - matched_in > 0.005
+       ORDER BY date DESC, id DESC`,
+    )
+    .all() as Txn[];
+  return rows.map((t) => ({ ...t, remaining: Math.round((t.amount - t.matched_in) * 100) / 100, payer: payerName(t) }));
 }
 
 export async function matchSuggestions(): Promise<MatchSuggestion[]> {

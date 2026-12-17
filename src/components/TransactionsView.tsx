@@ -3,16 +3,18 @@
 import clsx from "clsx";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
-import { ArrowDown, ArrowUp, ChevronRight, CornerDownRight, Search, Users, X } from "lucide-react";
-import type { Category, Claim, Txn, TxnFilter, TxnView } from "@/lib/queries";
+import { ArrowDown, ArrowUp, ChevronRight, CornerDownRight, HandCoins, Search, Users, X } from "lucide-react";
+import type { Category, Claim, Txn, TxnFilter, TxnView, UnlinkedPayback } from "@/lib/queries";
+import { likelyPaysBack } from "@/lib/reimbursement-logic";
 import { fmtDate, money, monthLabel, shiftMonth, today, ym } from "@/lib/format";
-import { setCategory, setMerchant, setNotes } from "@/app/actions";
+import { dropPaybackOnPurchase, setCategory, setMerchant, setNotes } from "@/app/actions";
 import { Amount, Badge, input, select } from "./ui";
 import { ClaimBadge, rollup } from "./ClaimStatus";
 import { TxnDrawer } from "./TxnDrawer";
 import { TagSelect, tagSections } from "./Tags";
 import { InlineEdit } from "./InlineEdit";
 import { OwedFlag } from "./OwedFlag";
+import { PaybackTray } from "./PaybackTray";
 
 type Props = {
   txns: Txn[];
@@ -20,6 +22,8 @@ type Props = {
   accounts: { id: number; name: string; institution: string }[];
   people: string[];
   claims: Claim[];
+  /** Reimbursements not linked to a purchase yet, for the drag-to-link tray. */
+  paybacks: UnlinkedPayback[];
   filter: TxnFilter & { open?: number; view: TxnView };
 };
 
@@ -44,7 +48,7 @@ const GRID = "md:grid-cols-[6.5rem_minmax(0,1.6fr)_minmax(0,1.4fr)_minmax(0,1fr)
 type SortKey = "date" | "amount";
 const PAGE = 100;
 
-export function TransactionsView({ txns, categories, accounts, people, claims, filter }: Props) {
+export function TransactionsView({ txns, categories, accounts, people, claims, paybacks, filter }: Props) {
   const router = useRouter();
   const path = usePathname();
   const [q, setQ] = useState(filter.q ?? "");
@@ -53,6 +57,49 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
   const [, start] = useTransition();
   const first = useRef(true);
   const view = filter.view;
+
+  // Linking reimbursements: one is "held" while you drag it (or after clicking it in the tray),
+  // and dropping it on (or clicking) a purchase links the two.
+  const [trayOpen, setTrayOpen] = useState(true);
+  useEffect(() => setTrayOpen(localStorage.getItem("paybackTray") !== "closed"), []);
+  const showTray = (show: boolean) => {
+    setTrayOpen(show);
+    localStorage.setItem("paybackTray", show ? "open" : "closed");
+  };
+  const [held, setHeld] = useState<number | null>(null);
+  const [over, setOver] = useState<number | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [linking, startLink] = useTransition();
+  const payback = useMemo(() => new Map(paybacks.map((p) => [p.id, p])), [paybacks]);
+  const carrying = held !== null ? payback.get(held) : undefined;
+  useEffect(() => {
+    if (held === null) return;
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setHeld(null);
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [held]);
+  const say = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 3500);
+  };
+  const link = (paymentId: number, purchaseId: number) => {
+    setHeld(null);
+    setOver(null);
+    startLink(async () => {
+      const r = await dropPaybackOnPurchase(paymentId, purchaseId);
+      say(r.ok ? (r.message ?? "Linked.") : r.error);
+      router.refresh();
+    });
+  };
+  const reimbursementTag = categories.find((c) => c.name === "Reimbursement");
+  const labelReimbursement = (id: number) => {
+    if (!reimbursementTag) return;
+    startLink(async () => {
+      const r = await setCategory(id, reimbursementTag.id);
+      say(r.ok ? "Labeled as a reimbursement. Link it to its purchase from the tray in Expenses." : r.error);
+      router.refresh();
+    });
+  };
 
   const params = (patch: Record<string, string | number | undefined>) => {
     const p = new URLSearchParams();
@@ -133,8 +180,6 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
     let spent = 0;
     let owed = 0;
     let paidBack = 0;
-    let unlinked = 0;
-    let unlinkedCount = 0;
     let total = 0;
     let inflow = 0;
     let outflow = 0;
@@ -145,14 +190,10 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
         owed += t.owed;
         paidBack += back(t.id);
       }
-      if (t.kind === "reimbursement" && t.amount - t.matched_in > 0.005) {
-        unlinked += t.amount - t.matched_in;
-        unlinkedCount++;
-      }
       if (t.amount > 0) inflow += t.amount;
       else outflow += -t.amount;
     }
-    return { spent, owed, paidBack, unlinked, unlinkedCount, total, inflow, outflow };
+    return { spent, owed, paidBack, total, inflow, outflow };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [txns, view, childrenOf]);
 
@@ -290,9 +331,10 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
                   Your share <b className="tabular font-semibold text-ink">{money(totals.spent - totals.owed)}</b>
                 </span>
               )}
-              {totals.unlinkedCount > 0 && filter.type !== "unlinked" && (
-                <button className="text-ink-2 underline decoration-dotted underline-offset-2 hover:text-ink" onClick={() => go({ type: "unlinked" })}>
-                  {money(totals.unlinked)} in {totals.unlinkedCount} payback{totals.unlinkedCount === 1 ? "" : "s"} not linked to a purchase yet
+              {!trayOpen && (
+                <button className="inline-flex items-center gap-1 text-ink-2 underline decoration-dotted underline-offset-2 hover:text-ink" onClick={() => showTray(true)}>
+                  <HandCoins size={13} />
+                  {paybacks.length ? `${paybacks.length} reimbursement${paybacks.length === 1 ? "" : "s"} to link` : "Link reimbursements"}
                 </button>
               )}
             </>
@@ -316,6 +358,7 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
         </div>
       </div>
 
+      <div className={clsx(view === "expenses" && trayOpen && "flex flex-col-reverse gap-4 lg:grid lg:grid-cols-[minmax(0,1fr)_17rem] lg:items-start")}>
       <div className="overflow-hidden rounded-2xl border border-line bg-surface">
         <div
           className="hidden grid-cols-[6.5rem_minmax(0,1.6fr)_minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_8.5rem] gap-x-4 border-b border-line bg-surface-2 px-5 py-2 text-xs font-medium text-ink-2 md:grid"
@@ -350,6 +393,10 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
             const got = back(t.id);
             const net = view === "expenses" ? amt - got : amt + got;
             const date = fmtDate(t.date, { month: "short", day: "numeric", year: showYear(t.date) ? "numeric" : undefined });
+            // While carrying a reimbursement, purchases are where it can go; likely ones stand out.
+            const target = carrying && t.amount < 0 && t.kind === "expense" && view !== "hidden" ? carrying : undefined;
+            const likely = target ? likelyPaysBack(target, { date: t.date, amount: t.amount, room: -t.amount - t.owed + owedLeft }) : null;
+            const draggablePayback = t.kind === "reimbursement" && payback.has(t.id);
             return (
               <li key={t.id} className="border-b border-line last:border-b-0">
                 <div
@@ -357,8 +404,53 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
                     "group grid cursor-pointer grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 px-5 py-2.5 hover:bg-hover",
                     GRID,
                     openId === t.id && "bg-hover",
+                    carrying && !target && "opacity-40",
+                    likely && "bg-accent-soft/60",
+                    over === t.id && "bg-accent-soft outline-2 -outline-offset-2 outline-accent",
                   )}
-                  onClick={() => setOpenId(t.id)}
+                  draggable={draggablePayback}
+                  onDragStart={
+                    draggablePayback
+                      ? (e) => {
+                          e.dataTransfer.effectAllowed = "link";
+                          e.dataTransfer.setData("text/plain", t.name);
+                          setHeld(t.id);
+                        }
+                      : undefined
+                  }
+                  onDragEnd={
+                    draggablePayback
+                      ? () => {
+                          setHeld(null);
+                          setOver(null);
+                        }
+                      : undefined
+                  }
+                  onDragOver={
+                    target
+                      ? (e) => {
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = "link";
+                          if (over !== t.id) setOver(t.id);
+                        }
+                      : undefined
+                  }
+                  onDragLeave={
+                    target
+                      ? (e) => {
+                          if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver((o) => (o === t.id ? null : o));
+                        }
+                      : undefined
+                  }
+                  onDrop={
+                    target
+                      ? (e) => {
+                          e.preventDefault();
+                          link(target.id, t.id);
+                        }
+                      : undefined
+                  }
+                  onClick={() => (target ? link(target.id, t.id) : carrying ? setHeld(null) : setOpenId(t.id))}
                 >
                   <div className="tabular hidden items-center gap-1 text-sm text-ink-2 md:flex">
                     {kids ? (
@@ -444,6 +536,22 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
                     {t.kind === "reimbursement" && t.amount - t.matched_in > 0.005 && (
                       <Badge tone="warn">{t.matched_in > 0 ? `${money(t.amount - t.matched_in)} not linked` : "Link to a purchase"}</Badge>
                     )}
+                    {likely && <Badge tone="info">Likely · {likely}</Badge>}
+                    {/* Money that came in: label it a reimbursement in one click, then link it from the tray in Expenses. */}
+                    {t.amount > 0 && t.kind !== "reimbursement" && t.matched_in === 0 && view !== "hidden" && reimbursementTag && (
+                      <button
+                        type="button"
+                        title="Someone paid you back for something: label it, then link it to the purchase in Expenses"
+                        disabled={linking}
+                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] whitespace-nowrap text-ink-3 hover:bg-muted hover:text-ink md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          labelReimbursement(t.id);
+                        }}
+                      >
+                        <HandCoins size={12} /> Reimbursement
+                      </button>
+                    )}
                   </div>
                 </div>
                 {kids && isOpen && (
@@ -486,6 +594,23 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
           )}
         </ul>
       </div>
+      {view === "expenses" && trayOpen && (
+        <PaybackTray
+          paybacks={paybacks}
+          held={held}
+          onHold={setHeld}
+          onDragStart={setHeld}
+          onDragEnd={() => {
+            setHeld(null);
+            setOver(null);
+          }}
+          onClose={() => {
+            setHeld(null);
+            showTray(false);
+          }}
+        />
+      )}
+      </div>
       {txns.length >= (filter.limit ?? 1000) && (
         <p className="mt-3 text-center text-xs text-ink-3">Showing the latest {txns.length}. Pick a month or search to narrow it down.</p>
       )}
@@ -501,6 +626,7 @@ export function TransactionsView({ txns, categories, accounts, people, claims, f
           onClose={() => setOpenId(undefined)}
         />
       )}
+      {toast && <div className="fixed right-6 bottom-6 z-50 rounded-xl bg-ink px-4 py-2.5 text-sm text-page shadow-lg">{toast}</div>}
       {openId && !open && (
         <button className="fixed right-6 bottom-6 rounded-full bg-ink px-4 py-2 text-sm text-page" onClick={() => setOpenId(undefined)}>
           <X size={14} className="mr-1 inline" /> Transaction not in this view

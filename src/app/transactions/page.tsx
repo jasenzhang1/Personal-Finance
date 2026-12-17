@@ -1,6 +1,6 @@
 import { PageHeader } from "@/components/ui";
 import { TransactionsView } from "@/components/TransactionsView";
-import { getAccounts, getCategories, getPeople, listClaims, listTransactions, TXN_VIEWS, type TxnFilter, type TxnView } from "@/lib/queries";
+import { getAccounts, getCategories, getPeople, listClaims, listTransactions, TXN_VIEWS, unlinkedPaybacks, type TxnFilter, type TxnView } from "@/lib/queries";
 
 export default async function TransactionsPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
@@ -25,11 +25,12 @@ export default async function TransactionsPage({ searchParams }: { searchParams:
     type: (sp.type as TxnFilter["type"]) || undefined,
     limit: 1000,
   };
-  const [txns, accounts, people, claims] = await Promise.all([
+  const [txns, accounts, people, claims, paybacks] = await Promise.all([
     listTransactions(filter),
     getAccounts(),
     getPeople(),
     listClaims(),
+    unlinkedPaybacks(),
   ]);
   return (
     <>
@@ -40,6 +41,7 @@ export default async function TransactionsPage({ searchParams }: { searchParams:
         accounts={accounts.map((a) => ({ id: a.id, name: a.name, institution: a.institution }))}
         people={people.map((p) => p.name)}
         claims={claims}
+        paybacks={paybacks}
         filter={{ ...filter, open: sp.open ? Number(sp.open) : undefined }}
       />
     </>

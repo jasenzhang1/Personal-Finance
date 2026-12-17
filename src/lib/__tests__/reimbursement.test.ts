@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { claimStatus, scoreMatch, splitEvenly, suggestMatches, type OpenClaim } from "../reimbursement-logic";
+import { claimStatus, likelyPaysBack, scoreMatch, splitEvenly, suggestMatches, type OpenClaim } from "../reimbursement-logic";
 
 const claim = (over: Partial<OpenClaim> = {}): OpenClaim => ({
   id: 1,
@@ -64,5 +64,22 @@ describe("suggestMatches", () => {
     const claims = [claim({ id: 1, remaining: 25 }), claim({ id: 2, remaining: 15, expenseDate: "2026-11-02" })];
     const s = suggestMatches(claims, [{ id: 7, date: "2026-11-04", remaining: 40, text: "Venmo from Alex Chen" }]);
     expect(s.map((x) => x.amount).sort()).toEqual([15, 25]);
+  });
+});
+
+describe("likelyPaysBack", () => {
+  const pay = { date: "2026-11-10", remaining: 30 };
+  it("spots the same amount or an even share", () => {
+    expect(likelyPaysBack(pay, { date: "2026-11-08", amount: -30, room: 30 })).toBe("same amount");
+    expect(likelyPaysBack(pay, { date: "2026-11-08", amount: -90, room: 90 })).toBe("a 1/3 share");
+  });
+  it("ignores purchases that are covered, far away in time, or unrelated amounts", () => {
+    expect(likelyPaysBack(pay, { date: "2026-11-08", amount: -90, room: 0 })).toBeNull();
+    expect(likelyPaysBack(pay, { date: "2026-03-01", amount: -30, room: 30 })).toBeNull();
+    expect(likelyPaysBack(pay, { date: "2026-11-30", amount: -30, room: 30 })).toBeNull();
+    expect(likelyPaysBack(pay, { date: "2026-11-08", amount: -47.5, room: 47.5 })).toBeNull();
+  });
+  it("doesn't call it a share when the rest is already owed by others", () => {
+    expect(likelyPaysBack(pay, { date: "2026-11-08", amount: -90, room: 20 })).toBeNull();
   });
 });

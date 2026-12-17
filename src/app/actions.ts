@@ -228,6 +228,17 @@ export async function linkPaymentToPurchase(paymentTxnId: number, purchaseTxnId:
   }
 }
 
+/** A reimbursement dropped onto a purchase: whoever sent the money is who paid that part back. */
+export async function dropPaybackOnPurchase(paymentTxnId: number, purchaseTxnId: number): Promise<Result> {
+  try {
+    const payer = payerFor(paymentTxnId);
+    const amt = linkPayback(getDb(), paymentTxnId, purchaseTxnId, payer);
+    return done(`Linked ${amt.toFixed(2)}${payer ? ` from ${payer}` : ""}.`);
+  } catch (e) {
+    return fail(e);
+  }
+}
+
 export async function acceptSuggestions(pairs: { claimId: number; paymentId: number; amount: number }[]): Promise<Result> {
   try {
     getDb().transaction(() => pairs.forEach((p) => applyMatch(p.claimId, p.paymentId, p.amount)))();
