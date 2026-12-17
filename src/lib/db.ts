@@ -1,6 +1,7 @@
 import { Database } from "./sqlite";
 import fs from "node:fs";
 import path from "node:path";
+import { looksRaw, peerMemo, pickMerchant } from "./merchant";
 import { DEFAULT_CATEGORIES, FALLBACK_CATEGORY, PROTECTED_CATEGORIES, type CategoryKind } from "./categories";
 
 /**
@@ -238,6 +239,31 @@ function migrate(db: Database) {
   // The old "Investment Contribution" transfer tag becomes "Investing": not spending, but shown on its own.
   db.exec(`UPDATE categories SET name = 'Investing', group_name = 'Investing', icon = '📈', kind = 'investing'
     WHERE name = 'Investment Contribution' AND NOT EXISTS (SELECT 1 FROM categories WHERE name = 'Investing')`);
+  recleanMerchants(db);
+}
+
+/**
+ * Names still showing raw bank text ("Tst*Pigya", "Checkcard", "… DES:… INDN:…") get the
+ * cleaner name. Names you typed yourself never look like that, so they are left alone.
+ */
+export function recleanMerchants(db: Database) {
+  const rows = db.prepare("SELECT id, name, merchant, notes, details FROM transactions").all() as { id: number; name: string; merchant: string | null; notes: string | null; details: string | null }[];
+  const set = db.prepare("UPDATE transactions SET merchant = ? WHERE id = ?");
+  // A peer payment's memo ("pizza") becomes the note, so the row reads what it was for.
+  const note = db.prepare("UPDATE transactions SET notes = ? WHERE id = ? AND (notes IS NULL OR notes = '')");
+  db.transaction(() => {
+    for (const r of rows) {
+      if (r.merchant && !looksRaw(r.merchant)) continue;
+      let bank: string | null = null;
+      try {
+        bank = r.details ? (JSON.parse(r.details).merchant_name ?? null) : null;
+      } catch {}
+      const next = pickMerchant(r.name, bank);
+      if (next && next !== r.merchant) set.run(next, r.id);
+      const memo = peerMemo(r.name);
+      if (memo && !r.notes) note.run(memo, r.id);
+    }
+  })();
 }
 
 /**

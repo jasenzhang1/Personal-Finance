@@ -106,15 +106,5 @@ export function guessCategory(text: string, amount: number): string {
   return amount > 0 ? "Other Income" : "Uncategorized";
 }
 
-/** Turns "SQ *BLUE BOTTLE COFFEE 0423 LOS ANGELES CA" into "Blue Bottle Coffee". */
-export function cleanMerchant(raw: string): string {
-  let s = raw
-    .replace(/^(sq \*|tst\* |sp \*|pp\*|paypal \*|pos |ach |debit |purchase )/i, "")
-    .replace(/\s+#?\d{3,}.*$/, "")
-    .replace(/\s{2,}/g, " ")
-    .trim();
-  if (s === s.toUpperCase()) {
-    s = s.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
-  }
-  return s || raw;
-}
+/** Bank text → the name of the place. Lives in ./merchant. */
+export { cleanMerchant } from "./merchant";

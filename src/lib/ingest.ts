@@ -1,6 +1,7 @@
 import type { Database } from "./sqlite";
 import crypto from "node:crypto";
-import { cleanMerchant, guessCategory } from "./categories";
+import { guessCategory } from "./categories";
+import { peerMemo, pickMerchant } from "./merchant";
 import { resolveCategory } from "./db";
 import { looksLikePayback } from "./paybacks";
 
@@ -46,9 +47,10 @@ export function ruleMatches(r: Pick<Rule, "match_text" | "account_id" | "directi
 
 /** Picks merchant, tag and whether to hide a transaction: your rules first, then built-in guesses. */
 export function categorize(db: Database, rules: Rule[], t: IncomingTxn, accountId = 0) {
-  const text = `${t.name} ${t.merchant || cleanMerchant(t.name)} ${t.notes ?? ""}`;
+  const picked = pickMerchant(t.name, t.merchant);
+  const text = `${t.name} ${picked} ${t.notes ?? ""}`;
   const rule = rules.find((r) => ruleMatches(r, { text, accountId, amount: t.amount }));
-  const merchant = rule?.rename_to || t.merchant || cleanMerchant(t.name);
+  const merchant = rule?.rename_to || picked;
   // A hide rule always wins (e.g. paying your own card), and so does any tag rule you made.
   if (rule && (rule.hide || rule.category_id)) return { merchant, categoryId: rule.category_id, hidden: !!rule.hide };
   const categoryId = t.category
@@ -108,7 +110,7 @@ export function insertTransactions(db: Database, accountId: number, txns: Incomi
         amount: Math.round(t.amount * 100) / 100,
         categoryId,
         pending: t.pending ? 1 : 0,
-        notes: t.notes ?? null,
+        notes: t.notes ?? peerMemo(t.name),
         hidden: hidden ? 1 : 0,
         details: t.details ?? null,
       });
